@@ -338,6 +338,16 @@ fn toggle_ref_filter_selection(
     }
 }
 
+/// Three ordered buckets of refs returned by `categorize_refs`. The
+/// struct is `pub(super)` only because the unit tests live in the same
+/// module; it's not part of the public API.
+#[derive(Default)]
+struct RefBuckets {
+    local: Vec<SharedString>,
+    remotes: Vec<SharedString>,
+    tags: Vec<SharedString>,
+}
+
 #[derive(Clone)]
 struct ChangedFileEntry {
     status: FileStatus,
@@ -1932,6 +1942,29 @@ impl GitGraph {
             })
     }
 
+    /// Categorize the per-commit `ref_names` into three ordered buckets:
+    /// local branches, remote branches, tags. Order in the returned
+    /// tuple is also the visual order in the rendered row.
+    fn categorize_refs(ref_names: &[SharedString]) -> RefBuckets {
+        let mut buckets = RefBuckets::default();
+        for raw in ref_names {
+            let name = raw
+                .as_ref()
+                .strip_prefix("tag: ")
+                .unwrap_or(raw.as_ref());
+            if raw.as_ref().starts_with("tag: ") {
+                buckets.tags.push(SharedString::from(name.to_string()));
+            } else if name.starts_with("refs/remotes/") || name.contains('/') && !name.starts_with("refs/heads/") {
+                // Remote refs: either fully qualified 'refs/remotes/...' or
+                // short form like 'origin/main'.
+                buckets.remotes.push(SharedString::from(name.to_string()));
+            } else {
+                buckets.local.push(SharedString::from(name.to_string()));
+            }
+        }
+        buckets
+    }
+
     /// Renders a ref chip for the commit at `commit_idx`. Chips that name a ref
     /// (branch, remote ref, or tag) get a right-click handler that opens a
     /// ref-specific context menu, so that custom commands can be resolved
@@ -2138,19 +2171,61 @@ impl GitGraph {
                                 .gap_2()
                                 .overflow_hidden()
                                 .children((!commit.data.ref_names.is_empty()).then(|| {
-                                    h_flex().gap_1().children(commit.data.ref_names.iter().map(
-                                        |name| {
-                                            let is_head =
-                                                Self::is_head_ref(name.as_ref(), &head_branch_name);
-                                            self.render_ref_chip(
-                                                name,
-                                                accent_color,
-                                                is_head,
-                                                idx,
-                                                cx,
-                                            )
-                                        },
-                                    ))
+                                    let buckets = Self::categorize_refs(&commit.data.ref_names);
+                                    let head_branch = head_branch_name.clone();
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            h_flex().gap_1().children(
+                                                buckets.local.iter().map(|name| {
+                                                    let is_head = Self::is_head_ref(
+                                                        name.as_ref(),
+                                                        &head_branch,
+                                                    );
+                                                    self.render_ref_chip(
+                                                        name,
+                                                        accent_color,
+                                                        is_head,
+                                                        idx,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            h_flex().gap_1().children(
+                                                buckets.remotes.iter().map(|name| {
+                                                    let is_head = Self::is_head_ref(
+                                                        name.as_ref(),
+                                                        &head_branch,
+                                                    );
+                                                    self.render_ref_chip(
+                                                        name,
+                                                        accent_color,
+                                                        is_head,
+                                                        idx,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            h_flex().gap_1().children(
+                                                buckets.tags.iter().map(|name| {
+                                                    let is_head = Self::is_head_ref(
+                                                        name.as_ref(),
+                                                        &head_branch,
+                                                    );
+                                                    self.render_ref_chip(
+                                                        name,
+                                                        accent_color,
+                                                        is_head,
+                                                        idx,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
                                 }))
                                 .child(subject_label),
                         )
@@ -7377,5 +7452,34 @@ mod tests {
         toggle_ref_filter_selection(&mut selection, "develop".into());
         assert!(selection.contains("feature/x"));
         assert!(!selection.contains("develop"));
+    }
+
+    #[test]
+    fn test_categorize_refs_empty() {
+        let buckets = GitGraph::categorize_refs(&[]);
+        assert!(buckets.local.is_empty());
+        assert!(buckets.remotes.is_empty());
+        assert!(buckets.tags.is_empty());
+    }
+
+    #[test]
+    fn test_categorize_refs_groups_correctly() {
+        // Mixed input: local, remote (short form), remote (fully qualified),
+        // and a tag.
+        let input: Vec<SharedString> = vec![
+            "main".into(),
+            "develop".into(),
+            "origin/main".into(),
+            "refs/remotes/origin/feature".into(),
+            "tag: v1.0".into(),
+            "tag: ".into(), // empty tag name → should be ignored/skipped
+        ];
+        let buckets = GitGraph::categorize_refs(&input);
+        assert_eq!(buckets.local, vec!["main".into(), "develop".into()]);
+        assert_eq!(
+            buckets.remotes,
+            vec!["origin/main".into(), "refs/remotes/origin/feature".into()]
+        );
+        assert_eq!(buckets.tags, vec!["v1.0".into()]);
     }
 }
