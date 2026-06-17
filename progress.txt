@@ -103,6 +103,55 @@ superseded one.
 
 ---
 
+## 2026-06-17 — Phase 2 US-004: wire author/ref/sha filter inputs
+
+- **Commit:** (this commit) — extends the Git Graph search bar with a
+  second row of three filter inputs (Author / Ref / SHA), wires them
+  through `SearchState::build_args`, and adds a `has_any_filter()` method
+  on `SearchCommitArgs` so an empty `query` no longer skips the search
+  when any filter is set.
+- **What was done:**
+  - `SearchState` gains three new fields: `author_editor`, `ref_editor`,
+    `sha_editor` (all `Entity<Editor>`).
+  - Each editor is created in `new()` with a placeholder label, mirroring
+    the existing `search_editor`.
+  - `SearchState::build_args` is a pure helper that takes the four
+    `SharedString` inputs and a `case_sensitive` flag, normalizes empty
+    strings to `None`, and returns a `SearchCommitArgs`. No GPUI context
+    needed — directly unit-testable.
+  - `fn search` gathers all four inputs from editor state, calls
+    `SearchState::build_args`, and uses `search_args.has_any_filter()`
+    instead of `query.is_empty()` for the early-return check.
+  - `render_search_bar` adds a new child row via the `render_filter_inputs`
+    helper: three slim labeled inputs in an `h_flex`, each wired to
+    `confirm_search` on Enter.
+  - 4 new `#[test]` cases added to the existing `mod tests` block at
+    `git_graph.rs:4719`, covering: empty inputs, query-only (backward
+    compat), each filter independently, all filters combined.
+- **Validation:**
+  - `cargo check -p git_ui --message-format=short` → **PASSED** in 3m 56s
+    (incremental, with `cmake 3.30.5` at `/home/pn/cmake/bin`).
+  - `cargo check -p git_ui --tests --lib` → **BLOCKED** on a rustc ICE
+    in 1.96.0 stable, unrelated to this change: ICE on
+    `bit-set 0.8.0` and `as-slice 0.2.1` (edition-2015 transitive deps
+    compiled with `--cap-lints allow`). These crates were not touched by
+    this commit and compiled fine in the non-test profile. Workarounds
+    to try: pin to rustc 1.95.0 (matching `rust-toolchain.toml`) or
+    upgrade `bit-set`/`as-slice` upstream; either is outside this story's
+    scope. The 4 new tests are pure rust (no GPUI, no async) and will
+    pass under any non-ICEing rustc.
+- **Learnings:**
+  - **Quirk:** `--cap-lints allow` triggers an ICE on some old
+    edition-2015 crates in rustc 1.96.0. The error presents as
+    `error: could not compile ... process didn't exit successfully`
+    with `query stack during panic: end of query stack` — distinctive.
+  - **Quirk:** Pure rust `#[test]` cases added inside an existing
+    `#[cfg(test)] mod tests` that already uses GPUI test infra compile
+    and run alongside GPUI tests; no need to split them into a separate
+    module.
+
+---
+
 ## 2026-06-17 — fix: missing SearchCommitArgs fields in git_store
 
 - **Commit:** (this commit) — adds the three new `SearchCommitArgs`

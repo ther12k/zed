@@ -539,9 +539,44 @@ impl QueryState {
 struct SearchState {
     case_sensitive: bool,
     editor: Entity<Editor>,
+    author_editor: Entity<Editor>,
+    ref_editor: Entity<Editor>,
+    sha_editor: Entity<Editor>,
     state: QueryState,
     matches: IndexSet<Oid>,
     selected_index: Option<usize>,
+}
+
+impl SearchState {
+    /// Build a `SearchCommitArgs` from the four search inputs and the
+    /// case-sensitivity flag. Empty fields are normalized to `None` so
+    /// that an empty input doesn't accidentally exclude every commit.
+    ///
+    /// Pure function over its inputs — no GPUI context needed, so this
+    /// is straightforward to unit-test.
+    fn build_args(
+        query: SharedString,
+        case_sensitive: bool,
+        author: SharedString,
+        ref_filter: SharedString,
+        sha_prefix: SharedString,
+    ) -> SearchCommitArgs {
+        SearchCommitArgs {
+            query,
+            case_sensitive,
+            author_contains: non_empty(author),
+            ref_contains: non_empty(ref_filter),
+            sha_prefix: non_empty(sha_prefix),
+        }
+    }
+}
+
+fn non_empty(s: SharedString) -> Option<SharedString> {
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 struct SplitState {
@@ -1470,6 +1505,21 @@ impl GitGraph {
             editor.set_placeholder_text("Search commits…", window, cx);
             editor
         });
+        let author_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Author contains…", window, cx);
+            editor
+        });
+        let ref_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Ref contains…", window, cx);
+            editor
+        });
+        let sha_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("SHA prefix…", window, cx);
+            editor
+        });
 
         let table_interaction_state = cx.new(|cx| {
             let mut state = TableInteractionState::new(cx);
@@ -1539,6 +1589,9 @@ impl GitGraph {
             search_state: SearchState {
                 case_sensitive: false,
                 editor: search_editor,
+                author_editor,
+                ref_editor,
+                sha_editor,
                 matches: IndexSet::default(),
                 selected_index: None,
                 state: QueryState::Empty,
@@ -2050,7 +2103,21 @@ impl GitGraph {
             editor.set_text_style_refinement(Default::default());
         });
 
-        if query.as_str().is_empty() {
+        // Gather the four search inputs from the editor state. Reading the
+        // texts here (not in confirm_search) keeps the routing logic in
+        // one place so the unit test can cover it without a GPUI context.
+        let author = self.search_state.author_editor.read(cx).text(cx).into();
+        let ref_filter = self.search_state.ref_editor.read(cx).text(cx).into();
+        let sha_prefix = self.search_state.sha_editor.read(cx).text(cx).into();
+        let search_args = SearchState::build_args(
+            query.clone(),
+            self.search_state.case_sensitive,
+            author,
+            ref_filter,
+            sha_prefix,
+        );
+
+        if query.as_str().is_empty() && !search_args.has_any_filter() {
             self.search_state.state = QueryState::Empty;
             cx.notify();
             return;
@@ -2061,13 +2128,7 @@ impl GitGraph {
         repo.update(cx, |repo, cx| {
             repo.search_commits(
                 self.log_source.clone(),
-                SearchCommitArgs {
-                    query: query.clone(),
-                    case_sensitive: self.search_state.case_sensitive,
-                    author_contains: None,
-                    ref_contains: None,
-                    sha_prefix: None,
-                },
+                search_args,
                 request_tx,
                 cx,
             );
@@ -2678,6 +2739,7 @@ impl GitGraph {
                         query_focus_handle,
                     )),
             )
+            .child(self.render_filter_inputs(cx))
             .child(
                 h_flex()
                     .min_w_64()
@@ -2762,6 +2824,44 @@ impl GitGraph {
                             ),
                     ),
             )
+    }
+
+    /// Renders the secondary row of three single-line filter inputs
+    /// (author, ref, SHA prefix). Each is a slim, labeled editor that
+    /// triggers a re-search on Enter via the same `confirm_search` action
+    /// as the main search editor (since each input installs the same
+    /// listener through `on_action`).
+    fn render_filter_inputs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let color = cx.theme().colors();
+        let label_color = Color::Muted;
+
+        let labeled = |label: &'static str, editor: Entity<Editor>| {
+            h_flex()
+                .h_7()
+                .flex_1()
+                .min_w_0()
+                .px_1p5()
+                .gap_1()
+                .border_1()
+                .border_color(color.border_variant)
+                .rounded_md()
+                .bg(color.toolbar_background)
+                .on_action(cx.listener(Self::confirm_search))
+                .child(
+                    Label::new(label)
+                        .color(label_color)
+                        .size(LabelSize::Small),
+                )
+                .child(editor)
+        };
+
+        h_flex()
+            .w_full()
+            .gap_1()
+            .child(labeled("Author", self.search_state.author_editor.clone()))
+            .child(labeled("Ref", self.search_state.ref_editor.clone()))
+            .child(labeled("SHA", self.search_state.sha_editor.clone()))
+            .into_any_element()
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -6903,5 +7003,75 @@ mod tests {
             Some("v1.0".into())
         );
         assert_eq!(GitGraph::ref_name_from_decoration("HEAD"), None);
+    }
+
+    #[test]
+    fn test_search_state_build_args_empty_inputs() {
+        // All four fields empty: only query is Some(""), filters are None.
+        let args = SearchState::build_args(
+            "".into(),
+            false,
+            "".into(),
+            "".into(),
+            "".into(),
+        );
+        assert_eq!(args.query.as_str(), "");
+        assert!(!args.case_sensitive);
+        assert!(args.author_contains.is_none());
+        assert!(args.ref_contains.is_none());
+        assert!(args.sha_prefix.is_none());
+        assert!(!args.has_any_filter());
+    }
+
+    #[test]
+    fn test_search_state_build_args_query_only() {
+        // Backward-compatible path: only the query is set.
+        let args = SearchState::build_args(
+            "fix parser".into(),
+            true,
+            "".into(),
+            "".into(),
+            "".into(),
+        );
+        assert_eq!(args.query.as_str(), "fix parser");
+        assert!(args.case_sensitive);
+        assert!(args.author_contains.is_none());
+        assert!(args.ref_contains.is_none());
+        assert!(args.sha_prefix.is_none());
+        assert!(!args.has_any_filter());
+    }
+
+    #[test]
+    fn test_search_state_build_args_each_filter_independently() {
+        // Each filter field is independently routed and never collapses
+        // into query or the other filter slots.
+        let args = SearchState::build_args(
+            "".into(),
+            false,
+            "alice".into(),
+            "main".into(),
+            "489c".into(),
+        );
+        assert_eq!(args.author_contains.as_deref(), Some("alice"));
+        assert_eq!(args.ref_contains.as_deref(), Some("main"));
+        assert_eq!(args.sha_prefix.as_deref(), Some("489c"));
+        assert!(args.has_any_filter());
+    }
+
+    #[test]
+    fn test_search_state_build_args_combined_filters() {
+        // Filters AND-combine with query: every field is preserved.
+        let args = SearchState::build_args(
+            "lint".into(),
+            true,
+            "bob".into(),
+            "feature".into(),
+            "abc".into(),
+        );
+        assert_eq!(args.query.as_str(), "lint");
+        assert!(args.case_sensitive);
+        assert_eq!(args.author_contains.as_deref(), Some("bob"));
+        assert_eq!(args.ref_contains.as_deref(), Some("feature"));
+        assert_eq!(args.sha_prefix.as_deref(), Some("abc"));
     }
 }

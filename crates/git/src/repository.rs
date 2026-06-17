@@ -791,6 +791,17 @@ pub struct SearchCommitArgs {
     pub sha_prefix: Option<SharedString>,
 }
 
+impl SearchCommitArgs {
+    /// True if any of the optional filters (author / ref / SHA) is set.
+    /// Used by callers that need to know whether to run a search even
+    /// when the main `query` field is empty.
+    pub fn has_any_filter(&self) -> bool {
+        self.author_contains.is_some()
+            || self.ref_contains.is_some()
+            || self.sha_prefix.is_some()
+    }
+}
+
 pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static str {
     match (is_remote_tracking_ref, force) {
         (true, true) => "-Dr",
