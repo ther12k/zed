@@ -177,8 +177,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 12,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added pub CommitView::open_diff(sha, repo, workspace, window, cx) and refactored open into a private open_internal(diff_only: bool) helper. New diff_only: bool field on CommitView (default false for the regular full-commit tab, true for diff-only); propagated through both CommitView::new and the Serialize-restore initializer. tab_content_text returns format!(\"Diff: {short_sha}\") when diff_only=true, otherwise the existing '<short_sha> — <subject>' label. Tooltip unchanged. New OpenCommitDiff action handler open_selected_commit_diff and per-row open_commit_diff helper, on_action wired right after compare_with_selected. Context menu entry 'Open Commit Diff' added immediately below 'View Commit'. No keybinding — context menu only. cargo check -p git_ui PASSED 26.18s. First attempt with RUSTFLAGS='--cap-lints=allow' hit the known rustc 1.96 ICE on bit-set/as-slice transitive deps (same blocker as US-004/008) and was abandoned; plain cargo check succeeded."
     },
     {
       "id": "US-013",
