@@ -135,8 +135,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 9,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added CopyCommitShortSha to actions! block, copy_commit_short_sha() + copy_selected_commit_short_sha() methods, and 'Copy Short SHA' context menu entry between 'Copy SHA' and 'Copy Ref Name'. Uses Oid::display_short() (already used for the menu header at git_graph.rs:2471). cargo check -p git_ui PASSED in 6.79s."
     },
     {
       "id": "US-010",

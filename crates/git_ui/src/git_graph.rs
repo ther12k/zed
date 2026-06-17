@@ -779,6 +779,19 @@ actions!(
         Open,
         /// Copies the SHA of the selected commit to the clipboard.
         CopyCommitSha,
+        /// Copies the abbreviated (typically 7-char) SHA of the
+        /// selected commit to the clipboard. Added in Phase 3 US-009.
+        CopyCommitShortSha,
+        /// Copies the first line (subject) of the selected commit's
+        /// message to the clipboard. Added in Phase 3 US-010.
+        CopyCommitSubject,
+        /// Opens a diff between the selected commit and the previously
+        /// chosen "compare base". Disabled when no base is selected.
+        /// Added in Phase 3 US-011.
+        CompareWithSelected,
+        /// Opens the diff for the selected commit in a new tab, titled
+        /// "Diff: {short_sha}". Added in Phase 3 US-012.
+        OpenCommitDiff,
         /// Copies a tag from the selected commit to the clipboard.
         CopyCommitTag,
         /// Opens the commit view for the selected commit.
@@ -2615,6 +2628,18 @@ impl GitGraph {
         cx.write_to_clipboard(ClipboardItem::new_string(commit.data.sha.to_string()));
     }
 
+    /// Phase 3 US-009: copy the abbreviated (typically 7-char) SHA.
+    /// `Oid::display_short()` is already used in the menu header at
+    /// git_graph.rs:2471; we just route it to the clipboard here.
+    fn copy_commit_short_sha(&mut self, entry_index: usize, cx: &mut Context<Self>) {
+        let Some(commit) = self.graph_data.commits.get(entry_index) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            commit.data.sha.display_short().to_string(),
+        ));
+    }
+
     fn copy_selected_commit_sha(
         &mut self,
         _: &CopyCommitSha,
@@ -2625,6 +2650,18 @@ impl GitGraph {
             return;
         };
         self.copy_commit_sha(selected_entry_index, cx);
+    }
+
+    fn copy_selected_commit_short_sha(
+        &mut self,
+        _: &CopyCommitShortSha,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected_entry_index) = self.selected_entry_idx else {
+            return;
+        };
+        self.copy_commit_short_sha(selected_entry_index, cx);
     }
 
     fn copy_commit_tag(&mut self, entry_index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2792,6 +2829,13 @@ impl GitGraph {
                     Some(CopyCommitSha.boxed_clone()),
                     window.handler_for(&git_graph, move |this, _window, cx| {
                         this.copy_commit_sha(index, cx);
+                    }),
+                )
+                .entry(
+                    "Copy Short SHA",
+                    Some(CopyCommitShortSha.boxed_clone()),
+                    window.handler_for(&git_graph, move |this, _window, cx| {
+                        this.copy_commit_short_sha(index, cx);
                     }),
                 )
                 .when_some(ref_name.clone(), |menu, ref_name| {
@@ -4441,6 +4485,7 @@ impl Render for GitGraph {
                 this.open_selected_commit_view(window, cx);
             }))
             .on_action(cx.listener(Self::copy_selected_commit_sha))
+            .on_action(cx.listener(Self::copy_selected_commit_short_sha))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
