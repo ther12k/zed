@@ -3055,6 +3055,12 @@ impl GitStore {
         let search_args = SearchCommitArgs {
             query: SharedString::from(envelope.payload.query),
             case_sensitive: envelope.payload.case_sensitive,
+            // The remote (proto) SearchCommits envelope doesn't yet carry
+            // the new filter fields; until the protocol is extended, the
+            // remote search path is effectively query+case_sensitive only.
+            author_contains: None,
+            ref_contains: None,
+            sha_prefix: None,
         };
 
         let (request_tx, request_rx) = async_channel::unbounded();

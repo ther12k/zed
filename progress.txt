@@ -103,6 +103,34 @@ superseded one.
 
 ---
 
+## 2026-06-17 — fix: missing SearchCommitArgs fields in git_store
+
+- **Commit:** (this commit) — adds the three new `SearchCommitArgs`
+  fields to the second struct literal at
+  `crates/project/src/git_store.rs:3055` (the collab/remote envelope
+  handler).
+- **Why a separate commit:** US-002 only checked `cargo check -p git`,
+  which doesn't see the `project` crate. The missing fields were caught
+  when attempting `cargo check -p git_ui`, which transitively requires
+  `project`. Honest scope: US-002 was incomplete — this is the missing
+  half of the migration, not new functionality.
+- **Validation:** `cargo check -p git_ui --message-format=short` →
+  **PASSED** in **59.79s** (incremental, after installing `cmake`
+  3.30.5 to `/home/pn/cmake/bin` to unblock `wasmtime-c-api-impl`'s
+  build script).
+- **Learnings:**
+  - Always run `cargo check -p <consumer>` (or `cargo check` with no
+    args) when adding struct fields, not just `-p <owner>`. The
+    project crate was broken by US-002 and we didn't notice.
+  - **Quirk:** cmake was missing in the sandbox; `apt-get` requires
+    root. Workaround: download a prebuilt cmake tarball and extract
+    to `~/cmake/`. Persists across sandbox state resets (it's
+    inside `/home/pn`, not `/home/pn/.rustup/` which got wiped).
+  - **Quirk:** `cargo check -p git_ui` is ~1 min incremental once
+    the wasmtime cmake build script succeeds.
+
+---
+
 ## 2026-06-17 — Phase 2 US-003: route filters through search_commits
 
 - **Commit:** (this commit) — wires the three new SearchCommitArgs fields
