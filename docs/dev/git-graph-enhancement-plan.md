@@ -173,8 +173,11 @@ Header line shows `Ref {name}` or `Commit {short_sha}`.
 
 Small stories, each its own commit, each fits one context window:
 
-- **P2-1** Extend `SearchCommitArgs` with `author_contains`, `ref_contains`, `message_contains`, `sha_prefix` (all `Option<SharedString>`), preserving the existing `query` field as a "match-any" fallback.
-- **P2-2** Update `git::repository::Repository::search_commits` to apply the new filters against the existing matcher.
+- **P2-1** Extend `SearchCommitArgs` with `author_contains`, `ref_contains`, `sha_prefix` (all `Option<SharedString>`). The existing `query` field already covers message search via `git log --grep`; a separate `message_contains` would duplicate it and is intentionally **not** added.
+- **P2-2** Update `git::repository::Repository::search_commits` to apply the new filters against the existing matcher:
+  - `author_contains` → `git log --author=<pattern>` (combined with `--regexp-ignore-case` when `!case_sensitive`).
+  - `ref_contains` → `git log --source` and parse `<sha> <refname>` lines, client-side substring filter on the ref segment.
+  - `sha_prefix` → client-side filter on each parsed `Oid`'s hex string (lowercased comparison).
 - **P2-3** In `GitGraph`, route each filter input from the search bar to the corresponding `SearchCommitArgs` field. Add a unit test for filter routing (no live `Repository` required).
 - **P2-4** Add a "Ref filter" picker to the graph toolbar that lists known local branches, remote branches, and tags from the `GitStore`, with checkboxes. Persist selection in `SerializableItem` state.
 - **P2-5** Add a "All branches / current branch" toggle to the toolbar. Toggle triggers `load_commits` with the appropriate `LogSource`. No graph re-render path is changed.

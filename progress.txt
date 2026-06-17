@@ -43,3 +43,60 @@ superseded one.
     format* (prd.json + progress.txt + AGENTS.md notes) but iterating
     manually via Hermes. This is fine; the user explicitly said "use this
     for workflow" referring to the format, not the loop.
+
+---
+
+## 2026-06-17 — Phase 2 US-002: extend SearchCommitArgs
+
+- **Commit:** (this commit) — adds three `Option<SharedString>` fields to
+  `git::repository::SearchCommitArgs`:
+  - `author_contains` → future `git log --author=<pattern>`
+  - `ref_contains` → future `git log --source` + client-side ref-name filter
+  - `sha_prefix` → client-side SHA hex prefix filter
+  Also updates the single call site in `git_graph.rs:2062` to pass `None`
+  for each new field.
+- **What was done:** struct literal update. The original Phase 2 plan
+  listed four fields including `message_contains`; dropped it because the
+  existing `query` field already does message search via `--grep`. Adding a
+  duplicate would create ambiguity in the filter combination semantics.
+- **Validation:**
+  - `cargo check -p git --message-format=short` → **PASSED** in 10m 27s
+    (cold target dir, `CARGO_HOME=/root/.cargo`,
+    `RUSTUP_TOOLCHAIN=stable`, `CARGO_TARGET_DIR=.target`,
+    `TMPDIR=/home/pn/.cargo-tmp`).
+  - `cargo check -p git_ui --message-format=short` → **BLOCKED** on
+    environmental dep: `wasmtime-c-api-impl-36.0.9/build.rs` requires
+    `cmake` which is not installed in this sandbox.
+    `failed to spawn cmake: Os { code: 2, kind: NotFound }`. Not caused by
+    this change. Manual review: the git_ui change is a mechanical 3-line
+    addition of `None` for new Optional fields, no logic touched.
+    Resolution: install cmake (`apt-get install -y cmake`) before the
+    next git_ui-touching story lands, or verify in a dev container.
+- **Learnings:**
+  - `SEARCH_COMMIT_FORMAT` is `--format=%H` (SHA only). To support
+    `ref_contains`, US-003 will need to add `--source` and parse
+    `<sha> <refname>` lines — but only when the filter is set, so the
+    no-filter path is unchanged.
+  - The `query` field already provides case-sensitivity control via
+    `--regexp-ignore-case`; US-003 must apply the same flag to
+    `--author` when `author_contains` is set, otherwise author search
+    would be case-sensitive even when the user expects otherwise.
+  - **Quirk:** Cold `cargo check` on this repo requires a target dir on a
+    non-noexec mount (`CARGO_TARGET_DIR=.target` +
+    `TMPDIR=/home/pn/.cargo-tmp`) because `/tmp` is tmpfs-noexec in this
+    sandbox. Pinned toolchain 1.95.0 in `rust-toolchain.toml`; available
+    toolchain is 1.96.0 — override with `RUSTUP_TOOLCHAIN=stable` env var
+    to avoid an auto-download.
+  - **Quirk:** `/home/pn/.cargo/registry/` is empty in this sandbox; use
+    `CARGO_HOME=/root/.cargo` to pick up the populated registry there.
+    `/root/.cargo` is owned by `pn` (uid 1000) so writes work too.
+  - **Quirk:** cargo `tail -50` at the end of the pipeline buffers all
+    output until cargo exits. Redirect to a log file with correct order
+    (`> log 2>&1`) so progress is visible. `2>&1 > log` (wrong order)
+    sends stderr to the lost terminal fd and leaves the log empty.
+  - **Quirk:** background procs reported here all completed during this
+    session. The cmake failure is environmental, not code.
+  - **Strategy:** US-002 / US-003 only touch the `git` crate (verified
+    compilable). US-004+ touch `git_ui` (needs cmake). Plan: do US-003
+    next while cmake is still a known blocker, then pause for cmake fix
+    before US-004.

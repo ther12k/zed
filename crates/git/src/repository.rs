@@ -778,6 +778,17 @@ impl LogSource {
 pub struct SearchCommitArgs {
     pub query: SharedString,
     pub case_sensitive: bool,
+    /// Optional substring match against commit author name or email.
+    /// Passed to `git log --author=<pattern>` when set.
+    pub author_contains: Option<SharedString>,
+    /// Optional substring match against any ref name that reaches the commit
+    /// (local branches, remote branches, tags). Implemented via
+    /// `git log --source` and a per-line filter on the ref name segment.
+    pub ref_contains: Option<SharedString>,
+    /// Optional commit SHA prefix. Matches `Oid::to_string().starts_with(...)`
+    /// case-insensitively. Applied client-side after `git log` returns each
+    /// commit, since `git log` has no native SHA-prefix filter.
+    pub sha_prefix: Option<SharedString>,
 }
 
 pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static str {

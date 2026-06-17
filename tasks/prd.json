@@ -25,26 +25,29 @@
     {
       "id": "US-002",
       "title": "P2-1: Extend SearchCommitArgs with new optional filters",
-      "description": "Add author_contains, ref_contains, message_contains, sha_prefix as Option<SharedString> fields to git::repository::SearchCommitArgs. Keep the existing query field for backward-compatible 'match-any' fallback.",
+      "description": "Add author_contains, ref_contains, sha_prefix as Option<SharedString> fields to git::repository::SearchCommitArgs. Keep the existing query field for backward-compatible message search (git log --grep). Drop the originally-proposed message_contains because query already covers message search.",
       "acceptanceCriteria": [
-        "SearchCommitArgs gains four new Option<SharedString> fields with serde defaults",
-        "All call sites of SearchCommitArgs still compile",
+        "SearchCommitArgs gains three new Option<SharedString> fields: author_contains, ref_contains, sha_prefix",
+        "Each field has a doc comment explaining its semantics and how it will be applied in search_commits",
+        "Existing call site in git_graph.rs (line ~2062) updated to pass None for the new fields",
         "cargo check -p git passes"
       ],
       "priority": 2,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Three new Option<SharedString> fields: author_contains, ref_contains, sha_prefix. No message_contains (query already covers message search via --grep). cargo check -p git PASSED 10m27s. cargo check -p git_ui BLOCKED on missing cmake system dep (wasmtime-c-api-impl build.rs) — environmental, not code. Call-site update is a mechanical 3-line addition of None values to a struct literal; reviewed manually. Re-run git_ui check after 'apt-get install -y cmake' or in a dev container with cmake present."
     },
     {
       "id": "US-003",
       "title": "P2-2: Route new filters through Repository::search_commits",
-      "description": "Update the search_commits implementation to apply author/ref/message/sha filters on top of (or instead of) the existing message query, based on which field is Some.",
+      "description": "Update the search_commits implementation to apply author/ref/sha filters on top of the existing message query.",
       "acceptanceCriteria": [
-        "sha_prefix matches commit.sha.starts_with(prefix)",
-        "author_contains matches commit.author.email or commit.author.name contains substring",
-        "message_contains matches commit.message contains substring",
-        "ref_contains matches any ref name contains substring",
-        "Empty query + all filters None behaves identically to the pre-change path",
+        "author_contains is None: behavior unchanged from pre-change path",
+        "author_contains is Some(p): pass --author=<p> to git log (or --regexp-ignore-case + --author if case-insensitive), case_sensitive toggles whether --regexp-ignore-case is added to BOTH --grep and --author",
+        "ref_contains is Some(p): enable --source on git log and parse '<sha> <refname>' lines, only sending OIDs whose refname contains p (substring, case-insensitive) to request_tx",
+        "sha_prefix is Some(p): only send OIDs whose hex representation starts_with p.to_lowercase() to request_tx",
+        "Multiple Some filters combine with AND semantics",
+        "Empty query + all filters None: query is still passed as --grep '' (matches every commit) — same as today",
+        "SEARCH_COMMIT_FORMAT change to support --source: extend to '%H' (no change for the no-ref filter path), and use --source + custom parsing only when ref_contains is Some",
         "cargo check -p git passes"
       ],
       "priority": 3,

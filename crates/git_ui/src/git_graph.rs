@@ -2064,6 +2064,9 @@ impl GitGraph {
                 SearchCommitArgs {
                     query: query.clone(),
                     case_sensitive: self.search_state.case_sensitive,
+                    author_contains: None,
+                    ref_contains: None,
+                    sha_prefix: None,
                 },
                 request_tx,
                 cx,
