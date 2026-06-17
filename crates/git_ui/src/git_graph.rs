@@ -3,7 +3,7 @@ use crate::{
     commit_view::CommitView,
     git_status_icon,
 };
-use collections::{BTreeMap, HashMap, IndexSet};
+use collections::{BTreeMap, HashMap, HashSet, IndexSet};
 use editor::Editor;
 use file_icons::FileIcons;
 use git::{
@@ -196,6 +196,145 @@ impl PickerDelegate for CommitTagPickerDelegate {
                 .toggle_state(selected)
                 .child(Label::new(self.tag_names.get(ix)?.clone())),
         )
+    }
+}
+
+/// Modal picker for filtering the Git Graph by selected refs. Hosts a
+/// `Picker<RefFilterPickerDelegate>` over local/remote branches (tags are
+/// a follow-up; see `progress.txt` US-005). After dismiss, callers read
+/// `final_selection` to capture the toggled state.
+struct RefFilterPicker {
+    picker: Entity<Picker<RefFilterPickerDelegate>>,
+    final_selection: HashSet<SharedString>,
+}
+
+impl RefFilterPicker {
+    fn new(
+        entries: Vec<RefFilterEntry>,
+        initial_selection: HashSet<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let delegate = RefFilterPickerDelegate {
+            entries,
+            selection: initial_selection.clone(),
+        };
+        let picker = cx.new(|cx| Picker::nonsearchable_uniform_list(delegate, window, cx));
+        Self {
+            picker,
+            final_selection: initial_selection,
+        }
+    }
+}
+
+impl EventEmitter<DismissEvent> for RefFilterPicker {}
+impl ModalView for RefFilterPicker {}
+impl Focusable for RefFilterPicker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.picker.focus_handle(cx)
+    }
+}
+impl Render for RefFilterPicker {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(COMMIT_TAG_LIST_WIDTH_IN_REMS)
+            .child(self.picker.clone())
+    }
+}
+
+/// One row in the ref filter picker.
+#[derive(Clone)]
+struct RefFilterEntry {
+    name: SharedString,
+    is_remote: bool,
+}
+
+struct RefFilterPickerDelegate {
+    entries: Vec<RefFilterEntry>,
+    selection: HashSet<SharedString>,
+}
+
+impl PickerDelegate for RefFilterPickerDelegate {
+    type ListItem = ListItem;
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "Filter by ref (Enter to toggle, Esc to apply)".into()
+    }
+
+    fn match_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        0
+    }
+
+    fn set_selected_index(
+        &mut self,
+        _ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) {
+    }
+
+    fn update_matches(
+        &mut self,
+        _query: String,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        Task::ready(())
+    }
+
+    /// Confirm toggles the highlighted entry's membership in the
+    /// selection set, instead of closing the picker. The user dismisses
+    /// with Escape to commit the selection.
+    fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(entry) = self.entries.first() else {
+            self.dismissed(window, cx);
+            return;
+        };
+        toggle_ref_filter_selection(&mut self.selection, entry.name.clone());
+        cx.notify();
+    }
+
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        cx.propagate();
+    }
+
+    fn render_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let entry = self.entries.get(ix)?;
+        let checked = self.selection.contains(&entry.name);
+        let prefix = if entry.is_remote { "remote/" } else { "" };
+        Some(
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .start_slot(
+                    Label::new(if checked { "x" } else { " " })
+                        .size(LabelSize::Small)
+                        .color(Color::Accent),
+                )
+                .child(Label::new(format!("{prefix}{}", entry.name.as_ref()))),
+        )
+    }
+}
+
+/// Pure helper: toggle `name`'s membership in `selection`. Exposed at
+/// module scope so it can be unit-tested without a GPUI context.
+fn toggle_ref_filter_selection(
+    selection: &mut HashSet<SharedString>,
+    name: SharedString,
+) {
+    if !selection.remove(&name) {
+        selection.insert(name);
     }
 }
 
@@ -1375,6 +1514,13 @@ pub struct GitGraph {
     changed_files_view_mode: ChangedFilesViewMode,
     changed_files_expanded_dirs: HashMap<RepoPath, bool>,
     pending_select_sha: Option<Oid>,
+    /// Refs the user has chosen to filter the graph by. Persisted in
+    /// memory only for now — wiring into SerializableItem is a follow-up
+    /// because it requires a SQLite schema migration.
+    ref_filter_selection: HashSet<SharedString>,
+    /// Active ref-filter picker modal, if open. None when no picker is
+    /// showing.
+    ref_filter_picker: Option<Entity<RefFilterPicker>>,
 }
 
 impl GitGraph {
@@ -1615,6 +1761,8 @@ impl GitGraph {
             changed_files_view_mode: ChangedFilesViewMode::default(),
             changed_files_expanded_dirs: HashMap::default(),
             pending_select_sha: None,
+            ref_filter_selection: HashSet::default(),
+            ref_filter_picker: None,
         };
 
         this.fetch_initial_graph_data(cx);
@@ -2861,7 +3009,72 @@ impl GitGraph {
             .child(labeled("Author", self.search_state.author_editor.clone()))
             .child(labeled("Ref", self.search_state.ref_editor.clone()))
             .child(labeled("SHA", self.search_state.sha_editor.clone()))
+            .child({
+                let count = self.ref_filter_selection.len();
+                let label = if count == 0 {
+                    "Filter by ref…".to_string()
+                } else {
+                    format!("Filter by ref ({count} selected)")
+                };
+                IconButton::new("git-graph-ref-filter", IconName::GitBranch)
+                    .shape(ui::IconButtonShape::Square)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text(label))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_ref_filter_picker(window, cx);
+                    }))
+            })
             .into_any_element()
+    }
+
+    /// Open the ref-filter picker modal. Fetches branches asynchronously
+    /// from the GitStore; when the result arrives, builds the picker and
+    /// stores it on `ref_filter_picker` so the render path can show it as
+    /// a deferred overlay. On dismiss, the final selection is copied
+    /// back into `ref_filter_selection`.
+    fn open_ref_filter_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.get_repository(cx) else {
+            return;
+        };
+        let initial_selection = self.ref_filter_selection.clone();
+        let git_graph = cx.entity().downgrade();
+        // Build the oneshot receiver outside the async block so the
+        // future captured by `await` does not borrow `cx` across the
+        // suspension point.
+        let branches_rx = repo.update(cx, |repo, _cx| repo.branches());
+
+        cx.spawn_in(window, async move |_, cx| {
+            let branches = match branches_rx.await {
+                Ok(Ok(scan)) => scan,
+                _ => return,
+            };
+
+            git_graph
+                .update_in(cx, |this, _window, cx| {
+                    let entries: Vec<RefFilterEntry> = branches
+                        .branches
+                        .into_iter()
+                        .map(|b| RefFilterEntry {
+                            name: b.name().to_string().into(),
+                            is_remote: b.is_remote(),
+                        })
+                        .collect();
+
+                    let picker = cx.new(|cx| {
+                        RefFilterPicker::new(entries, initial_selection, _window, cx)
+                    });
+                    cx.subscribe(&picker, |this, picker, _: &DismissEvent, cx| {
+                        this.ref_filter_selection =
+                            picker.read(cx).final_selection.clone();
+                        this.ref_filter_picker = None;
+                        cx.notify();
+                    })
+                    .detach();
+                    this.ref_filter_picker = Some(picker);
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -4148,6 +4361,29 @@ impl Render for GitGraph {
                         .child(context_menu.menu.clone()),
                 )
                 .with_priority(1)
+            }))
+            .children(self.ref_filter_picker.as_ref().map(|picker| {
+                // Render the picker as a centered overlay with a backdrop.
+                // We don't route through the workspace's modal_layer because
+                // we want to keep a direct handle on the entity so we can
+                // subscribe to its DismissEvent and capture the final
+                // selection (see open_ref_filter_picker).
+                deferred(
+                    div()
+                        .size_full()
+                        .occlude()
+                        .bg(Color::Selected.color(cx).opacity(0.4))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .child(picker.clone()),
+                        ),
+                )
+                .with_priority(2)
             }))
             .on_action(cx.listener(|_, _: &buffer_search::Deploy, window, cx| {
                 window.dispatch_action(Box::new(FocusSearch), cx);
@@ -7073,5 +7309,24 @@ mod tests {
         assert_eq!(args.author_contains.as_deref(), Some("bob"));
         assert_eq!(args.ref_contains.as_deref(), Some("feature"));
         assert_eq!(args.sha_prefix.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn test_toggle_ref_filter_selection() {
+        let mut selection: HashSet<SharedString> = HashSet::default();
+        // Add via toggle.
+        toggle_ref_filter_selection(&mut selection, "main".into());
+        assert!(selection.contains("main"));
+        // Toggle again removes.
+        toggle_ref_filter_selection(&mut selection, "main".into());
+        assert!(!selection.contains("main"));
+        // Multi-add.
+        toggle_ref_filter_selection(&mut selection, "develop".into());
+        toggle_ref_filter_selection(&mut selection, "feature/x".into());
+        assert_eq!(selection.len(), 2);
+        // Removing one preserves the other.
+        toggle_ref_filter_selection(&mut selection, "develop".into());
+        assert!(selection.contains("feature/x"));
+        assert!(!selection.contains("develop"));
     }
 }

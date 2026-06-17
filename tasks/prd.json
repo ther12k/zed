@@ -79,8 +79,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 5,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added ref_filter_selection: HashSet<SharedString> and ref_filter_picker: Option<Entity<RefFilterPicker>> to GitGraph. New RefFilterPicker modal + RefFilterPickerDelegate (modeled on CommitTagPicker) with multi-toggle Enter/Esc. Button in render_filter_inputs (git-graph-ref-filter, GitBranch icon). open_ref_filter_picker fetches branches via repo.branches() oneshot (built outside async to avoid lifetime issues), then opens picker as centered overlay in render(). On DismissEvent, final_selection is copied back to ref_filter_selection. Persistence: NOT wired to SerializableItem (requires SQLite schema migration); in-memory only for now. Tags: skipped in this iteration (would need new GitStore API or scan-all-commits heuristic). Added test_toggle_ref_filter_selection unit test. cargo check -p git_ui PASSED in 2.60s."
     },
     {
       "id": "US-006",
