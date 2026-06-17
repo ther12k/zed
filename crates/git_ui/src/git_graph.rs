@@ -2791,6 +2791,43 @@ impl GitGraph {
         self.open_compare_diff(base_idx, head_idx, window, cx);
     }
 
+    /// Phase 3 US-012: open a diff-only tab ("Diff: <short_sha>") for
+    /// the right-clicked commit. Reuses `CommitView::open_diff` which
+    /// keeps the diff content identical to the full commit view but
+    /// uses a distinct tab title.
+    fn open_commit_diff(
+        &mut self,
+        entry_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(commit_entry) = self.graph_data.commits.get(entry_index) else {
+            return;
+        };
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        CommitView::open_diff(
+            commit_entry.data.sha.to_string(),
+            repository.downgrade(),
+            self.workspace.clone(),
+            window,
+            cx,
+        );
+    }
+
+    fn open_selected_commit_diff(
+        &mut self,
+        _: &OpenCommitDiff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected_entry_index) = self.selected_entry_idx else {
+            return;
+        };
+        self.open_commit_diff(selected_entry_index, window, cx);
+    }
+
     fn copy_commit_tag(&mut self, entry_index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(commit) = self.graph_data.commits.get(entry_index) else {
             return;
@@ -2949,6 +2986,16 @@ impl GitGraph {
                     Some(OpenCommitView.boxed_clone()),
                     window.handler_for(&git_graph, move |this, window, cx| {
                         this.open_commit_view(index, window, cx);
+                    }),
+                )
+                // Phase 3 US-012: opens the same diff body in a tab
+                // titled "Diff: <short_sha>" so it's easy to keep
+                // alongside a regular commit view tab.
+                .entry(
+                    "Open Commit Diff",
+                    Some(OpenCommitDiff.boxed_clone()),
+                    window.handler_for(&git_graph, move |this, window, cx| {
+                        this.open_commit_diff(index, window, cx);
                     }),
                 )
                 .entry(
@@ -4695,6 +4742,8 @@ impl Render for GitGraph {
             .on_action(cx.listener(Self::copy_selected_commit_subject))
             // Phase 3 US-011: keyboard-bound "Compare with Selected".
             .on_action(cx.listener(Self::compare_with_selected))
+            // Phase 3 US-012: keyboard-bound "Open Commit Diff".
+            .on_action(cx.listener(Self::open_selected_commit_diff))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
