@@ -1521,6 +1521,10 @@ pub struct GitGraph {
     /// Active ref-filter picker modal, if open. None when no picker is
     /// showing.
     ref_filter_picker: Option<Entity<RefFilterPicker>>,
+    /// True when the graph is restricted to the current branch (default
+    /// for a fresh Git Graph). When false, the graph shows all refs.
+    /// Mirrors the underlying `log_source`: `Branch("HEAD")` vs `All`.
+    current_branch_only: bool,
 }
 
 impl GitGraph {
@@ -1753,6 +1757,10 @@ impl GitGraph {
             graph_canvas_bounds: Rc::new(Cell::new(None)),
             selected_commit_diff: None,
             selected_commit_diff_stats: None,
+            // Computed BEFORE `log_source,` because that line moves
+            // `log_source` into the struct and would invalidate a
+            // subsequent `matches!` use.
+            current_branch_only: !matches!(log_source, LogSource::All),
             log_source,
             log_order,
             commit_details_split_state: cx.new(|_cx| SplitState::new()),
@@ -3024,7 +3032,48 @@ impl GitGraph {
                         this.open_ref_filter_picker(window, cx);
                     }))
             })
+            .child({
+                let tooltip = if self.current_branch_only {
+                    "Show all branches"
+                } else {
+                    "Show only current branch"
+                };
+                IconButton::new(
+                    "git-graph-branch-scope",
+                    if self.current_branch_only {
+                        IconName::GitBranch
+                    } else {
+                        IconName::GitBranch
+                    },
+                )
+                .shape(ui::IconButtonShape::Square)
+                .icon_size(IconSize::Small)
+                .tooltip(Tooltip::text(tooltip))
+                .toggle_state(self.current_branch_only)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_branch_scope(window, cx);
+                }))
+            })
             .into_any_element()
+    }
+
+    /// Toggle between current-branch-only and all-refs graph scope.
+    /// Updates `log_source` so the next `fetch_initial_graph_data`
+    /// rebuilds the graph with the chosen scope. An empty repository
+    /// (no HEAD) falls back to `LogSource::All` because `Branch("HEAD")`
+    /// would error against `--ignore-missing`.
+    fn toggle_branch_scope(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.current_branch_only = !self.current_branch_only;
+        self.log_source = if self.current_branch_only {
+            LogSource::Branch("HEAD".into())
+        } else {
+            LogSource::All
+        };
+        self.graph_data.clear();
+        self.search_state.matches.clear();
+        self.search_state.selected_index = None;
+        self.fetch_initial_graph_data(cx);
+        cx.notify();
     }
 
     /// Open the ref-filter picker modal. Fetches branches asynchronously

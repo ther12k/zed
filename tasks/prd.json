@@ -93,8 +93,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 6,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added current_branch_only: bool to GitGraph, defaulting from incoming LogSource (true unless LogSource::All). Toggle button in render_filter_inputs (git-graph-branch-scope, GitBranch icon, toggle_state reflects current value). toggle_branch_scope flips log_source between LogSource::Branch(\"HEAD\") and LogSource::All, clears graph_data/search_state, and re-fetches. cargo check -p git_ui PASSED in 38.10s."
     },
     {
       "id": "US-007",
