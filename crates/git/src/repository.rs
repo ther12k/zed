@@ -3146,6 +3146,34 @@ impl GitRepository for RealGitRepository {
             args.push("--grep");
             args.push(search_args.query.as_str());
 
+            // Treat empty-string filters as "no filter" so that an empty
+            // input field on the UI doesn't accidentally exclude all commits.
+            let author_filter = search_args
+                .author_contains
+                .as_ref()
+                .filter(|s| !s.is_empty());
+            let ref_filter = search_args
+                .ref_contains
+                .as_ref()
+                .filter(|s| !s.is_empty());
+            let sha_filter = search_args
+                .sha_prefix
+                .as_ref()
+                .filter(|s| !s.is_empty());
+
+            if let Some(author) = author_filter {
+                args.push("--author");
+                args.push(author.as_str());
+            }
+
+            // --source changes the per-line output from "<sha>" to
+            // "<sha>\t<refname>"; only enable it when we actually need to
+            // filter by ref, so the no-filter path keeps its simple format.
+            let has_ref_filter = ref_filter.is_some();
+            if has_ref_filter {
+                args.push("--source");
+            }
+
             args.extend(log_source.get_args()?);
             let mut command = git.build_command(&args);
             command.stdout(Stdio::piped());
@@ -3165,11 +3193,56 @@ impl GitRepository for RealGitRepository {
                     break;
                 }
 
-                let sha = line_buffer.trim_end_matches('\n');
+                let line = line_buffer.trim_end_matches('\n');
 
-                if let Ok(oid) = Oid::from_str(sha)
-                    && request_tx.send(oid).await.is_err()
-                {
+                // With --source the line is "<sha>\t<refname>"; without it
+                // the line is just "<sha>". Split on the first tab so we can
+                // pick the ref segment for filtering while still parsing the
+                // sha from the same position in either case.
+                let (sha_str, ref_name) = if has_ref_filter {
+                    match line.split_once('\t') {
+                        Some((sha, rest)) => (sha, Some(rest)),
+                        None => (line, None),
+                    }
+                } else {
+                    (line, None)
+                };
+
+                if let Some(pattern) = ref_filter {
+                    let Some(actual_ref) = ref_name else {
+                        // --source still emits commits that have no reaching
+                        // ref; skip them when a ref filter is active.
+                        continue;
+                    };
+                    let matches = if search_args.case_sensitive {
+                        actual_ref.contains(pattern.as_str())
+                    } else {
+                        actual_ref
+                            .to_lowercase()
+                            .contains(&pattern.to_lowercase())
+                    };
+                    if !matches {
+                        continue;
+                    }
+                }
+
+                let Ok(oid) = Oid::from_str(sha_str) else {
+                    continue;
+                };
+
+                if let Some(prefix) = sha_filter {
+                    // SHA hex is always lowercase in git; compare both
+                    // sides lowercased so the user can type either case.
+                    if !oid
+                        .to_string()
+                        .to_lowercase()
+                        .starts_with(&prefix.to_lowercase())
+                    {
+                        continue;
+                    }
+                }
+
+                if request_tx.send(oid).await.is_err() {
                     break;
                 }
             }

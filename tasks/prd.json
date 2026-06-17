@@ -51,8 +51,8 @@
         "cargo check -p git passes"
       ],
       "priority": 3,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "author_contains -> --author=<p>; ref_contains -> --source + client-side substring filter on ref segment; sha_prefix -> client-side lowercase starts_with on Oid hex. Empty-string filters treated as None. cargo check -p git PASSED in 2.76s incremental."
     },
     {
       "id": "US-004",

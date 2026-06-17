@@ -100,3 +100,40 @@ superseded one.
     compilable). US-004+ touch `git_ui` (needs cmake). Plan: do US-003
     next while cmake is still a known blocker, then pause for cmake fix
     before US-004.
+
+---
+
+## 2026-06-17 — Phase 2 US-003: route filters through search_commits
+
+- **Commit:** (this commit) — wires the three new SearchCommitArgs fields
+  through `Repository::search_commits` in `crates/git/src/repository.rs`.
+- **What was done:**
+  - `author_contains`: when `Some(non_empty)`, push `--author=<pattern>`
+    after `--grep`. The existing `--regexp-ignore-case` flag (gated on
+    `!case_sensitive`) already covers `--author` matching case-insensitively.
+  - `ref_contains`: when `Some(non_empty)`, push `--source` which changes
+    the per-line output from `<sha>` to `<sha>\t<refname>`. Parse both
+    segments, then substring-match the ref name against the pattern. Case
+    sensitivity follows `case_sensitive`. Lines without a ref segment are
+    skipped (these are commits unreachable from any ref).
+  - `sha_prefix`: client-side filter on each parsed `Oid`'s lowercase hex
+    representation, so the user can type either case.
+  - All three filters AND-combine. Empty-string values are normalized to
+    "no filter" via `Option::filter(|s| !s.is_empty())`.
+- **Validation:** `cargo check -p git --message-format=short` →
+  **PASSED** in **2.76s** (incremental; deps were cached from US-002).
+- **Learnings:**
+  - The new code path that adds `--source` triggers a different output
+    format from git. To keep the no-ref-filter path unchanged, we gate
+    `--source` on `ref_filter.is_some()` and branch the line-parsing
+    logic accordingly. This avoids any behavior change for users who
+    never touch the ref filter.
+  - `Oid::Display` is implemented via `write_hex` (git.rs:311), so
+    `oid.to_string()` returns the lowercase hex SHA — no extra
+    normalization needed before the `starts_with` comparison.
+  - `git log --source` with `--format=%H` uses `\t` as the separator
+    between SHA and refname. Using `split_once('\t')` is safe because
+    the SHA segment never contains a tab.
+  - Sandbox state reset between turns wiped `/home/pn/.rustup/`. Cargo
+    still works at `/root/.rustup/toolchains/stable-.../bin/cargo`. Use
+    that path for future background invocations.
