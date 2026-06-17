@@ -404,6 +404,7 @@ impl ChangedFileEntry {
             workspace.clone(),
             None,
             Some(self.repo_path.clone()),
+            None,
             window,
             cx,
         );
@@ -1525,6 +1526,12 @@ pub struct GitGraph {
     column_widths: Entity<RedistributableColumnsState>,
     selected_entry_idx: Option<usize>,
     hovered_entry_idx: Option<usize>,
+    /// Index of the row selected as the "compare base" (Ctrl/Cmd+click).
+    /// When `Some`, the "Compare with Selected" context-menu entry opens a
+    /// diff between the base and the currently selected commit. Cleared by
+    /// re-clicking the same row with Ctrl/Cmd, or by Esc. Added in Phase 3
+    /// US-011.
+    compare_base_idx: Option<usize>,
     graph_canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     log_source: LogSource,
     log_order: LogOrder,
@@ -1557,6 +1564,10 @@ impl GitGraph {
         self.search_state.selected_index = None;
         self.search_state.state.next_state();
         self.context_menu = None;
+        // Phase 3 US-011: compare base is per-session UI state and must
+        // not survive a repo refresh — the commit list is rebuilt and
+        // indices are no longer stable.
+        self.compare_base_idx = None;
         cx.emit(ItemEvent::Edit);
         cx.notify();
     }
@@ -1794,6 +1805,9 @@ impl GitGraph {
             pending_select_sha: None,
             ref_filter_selection: HashSet::default(),
             ref_filter_picker: None,
+            // Phase 3 US-011: cleared on every state invalidation; the user
+            // explicitly opts in by Ctrl/Cmd+clicking a row.
+            compare_base_idx: None,
         };
 
         this.fetch_initial_graph_data(cx);
@@ -2252,6 +2266,10 @@ impl GitGraph {
     }
 
     fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
+        // Phase 3 US-011: pressing Esc clears any pending compare base in
+        // addition to clearing the row selection. Order matters: clearing
+        // `selected_entry_idx` is the existing behavior and stays first.
+        self.compare_base_idx = None;
         self.selected_entry_idx = None;
         self.selected_commit_diff = None;
         self.selected_commit_diff_stats = None;
@@ -2616,6 +2634,7 @@ impl GitGraph {
             self.workspace.clone(),
             None,
             None,
+            None,
             window,
             cx,
         );
@@ -2717,6 +2736,59 @@ impl GitGraph {
             return;
         };
         self.copy_commit_subject(selected_entry_index, window, cx);
+    }
+
+    /// Phase 3 US-011: open a base..head diff tab.
+    ///
+    /// `head_idx` is the index of the currently selected (or right-clicked)
+    /// commit. `base_idx` is the row the user marked with Ctrl/Cmd+click.
+    /// The diff is requested from `CommitView::open` with `diff_base =
+    /// Some(base_sha)`, which routes through `Repository::load_commit_range`.
+    fn open_compare_diff(
+        &mut self,
+        base_idx: usize,
+        head_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base_commit) = self.graph_data.commits.get(base_idx) else {
+            return;
+        };
+        let Some(head_commit) = self.graph_data.commits.get(head_idx) else {
+            return;
+        };
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+
+        CommitView::open(
+            head_commit.data.sha.to_string(),
+            repository.downgrade(),
+            self.workspace.clone(),
+            None,
+            None,
+            Some(base_commit.data.sha.to_string()),
+            window,
+            cx,
+        );
+    }
+
+    fn compare_with_selected(
+        &mut self,
+        _: &CompareWithSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base_idx) = self.compare_base_idx else {
+            return;
+        };
+        let Some(head_idx) = self.selected_entry_idx else {
+            return;
+        };
+        if base_idx == head_idx {
+            return;
+        }
+        self.open_compare_diff(base_idx, head_idx, window, cx);
     }
 
     fn copy_commit_tag(&mut self, entry_index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2868,7 +2940,7 @@ impl GitGraph {
 
         let focus_handle = self.focus_handle.clone();
         let git_graph = cx.entity();
-        let context_menu = ContextMenu::build(window, cx, |context_menu, window, _| {
+        let context_menu = ContextMenu::build(window, cx, |context_menu, window, cx| {
             context_menu
                 .context(focus_handle)
                 .header(header)
@@ -2900,6 +2972,37 @@ impl GitGraph {
                         this.copy_commit_subject(index, window, cx);
                     }),
                 )
+                // Phase 3 US-011: "Compare with Selected" — open a
+                // base..head diff against the row previously marked with
+                // Ctrl/Cmd+click. Disabled when no base is set. When no
+                // base is set, the next entry is a helper hint that
+                // explains the gesture.
+                .map(|mut menu| {
+                    let has_base = git_graph.read_with(cx, |this, _app| {
+                        this.compare_base_idx.is_some()
+                    });
+                    if has_base {
+                        menu = menu.entry(
+                            "Compare with Selected",
+                            Some(CompareWithSelected.boxed_clone()),
+                            window.handler_for(&git_graph, move |this, window, cx| {
+                                this.compare_with_selected(
+                                    &CompareWithSelected,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        );
+                    } else {
+                        menu = menu.item(
+                            ContextMenuEntry::new(
+                                "Select a compare base with Ctrl/Cmd+click",
+                            )
+                            .disabled(true),
+                        );
+                    }
+                    menu
+                })
                 .when_some(ref_name.clone(), |menu, ref_name| {
                     menu.entry("Copy Ref Name", None, move |_window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(ref_name.to_string()));
@@ -3828,6 +3931,9 @@ impl GitGraph {
         let hovered_entry_idx = self.hovered_entry_idx;
         let selected_entry_idx = self.selected_entry_idx;
         let context_menu_entry_idx = self.context_menu.as_ref().map(|menu| menu.entry_idx);
+        // Phase 3 US-011: snapshot for the row-paint closure so the
+        // accent bar follows selection state without re-borrowing `self`.
+        let compare_base_idx = self.compare_base_idx;
         let is_focused = self.focus_handle.is_focused(window);
         let graph_canvas_bounds = self.graph_canvas_bounds.clone();
 
@@ -3852,6 +3958,12 @@ impl GitGraph {
                         let is_selected = selected_entry_idx == Some(absolute_row_idx);
                         let is_context_menu_target =
                             context_menu_entry_idx == Some(absolute_row_idx);
+                        // Phase 3 US-011: compare-base rows get a thin
+                        // accent bar on the leading edge. Distinct from
+                        // the selected/hover fills so the user can
+                        // always see where the base anchor sits, even
+                        // when the row is also selected.
+                        let is_compare_base = compare_base_idx == Some(absolute_row_idx);
 
                         if is_hovered || is_selected || is_context_menu_target {
                             let row_y = bounds.origin.y + visible_row_idx as f32 * row_height
@@ -3871,6 +3983,22 @@ impl GitGraph {
                                 hover_bg
                             };
                             window.paint_quad(gpui::fill(row_bounds, bg_color));
+                        }
+
+                        if is_compare_base {
+                            let row_y = bounds.origin.y + visible_row_idx as f32 * row_height
+                                - vertical_scroll_offset;
+                            let bar_bounds = Bounds::new(
+                                point(bounds.origin.x, row_y),
+                                gpui::Size {
+                                    width: px(3.),
+                                    height: row_height,
+                                },
+                            );
+                            // Use the focused-row accent so the bar
+                            // reads as a deliberate UI marker rather
+                            // than a graph lane color.
+                            window.paint_quad(gpui::fill(bar_bounds, selected_bg));
                         }
                     }
 
@@ -4108,6 +4236,22 @@ impl GitGraph {
     ) {
         // Right-clicks open the context menu, not the details panel.
         if event.is_right_click() {
+            return;
+        }
+
+        // Phase 3 US-011: Ctrl/Cmd+click toggles a "compare base" row.
+        // The base is the second anchor of a 2-commit diff — pressing
+        // it (or invoking the Compare action from the context menu) then
+        // opens a base..head diff tab. Re-clicking the same row clears
+        // the base. Pattern mirrors project_panel.rs:5783 which uses
+        // `event.modifiers().secondary()` for the same Cmd/Ctrl gesture.
+        if event.modifiers().secondary() && entry_idx < self.graph_data.commits.len() {
+            self.compare_base_idx = if self.compare_base_idx == Some(entry_idx) {
+                None
+            } else {
+                Some(entry_idx)
+            };
+            cx.notify();
             return;
         }
 
@@ -4549,6 +4693,8 @@ impl Render for GitGraph {
             .on_action(cx.listener(Self::copy_selected_commit_sha))
             .on_action(cx.listener(Self::copy_selected_commit_short_sha))
             .on_action(cx.listener(Self::copy_selected_commit_subject))
+            // Phase 3 US-011: keyboard-bound "Compare with Selected".
+            .on_action(cx.listener(Self::compare_with_selected))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {

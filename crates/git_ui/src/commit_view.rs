@@ -162,12 +162,23 @@ impl CommitView {
         workspace: WeakEntity<Workspace>,
         stash: Option<usize>,
         file_filter: Option<RepoPath>,
+        diff_base: Option<String>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let commit_diff = repo
-            .update(cx, |repo, _| repo.load_commit_diff(commit_sha.clone()))
-            .ok();
+        // Phase 3 US-011: when a `diff_base` is provided, fetch the diff
+        // between `diff_base` and `commit_sha` (range diff) instead of the
+        // single-commit diff. `load_commit_range` runs `git diff
+        // base..head` and reuses the `cat-file` batch infrastructure from
+        // `load_commit`.
+        let commit_diff = match diff_base.clone() {
+            Some(base) => repo
+                .update(cx, |repo, _| repo.load_commit_range(base, commit_sha.clone()))
+                .ok(),
+            None => repo
+                .update(cx, |repo, _| repo.load_commit_diff(commit_sha.clone()))
+                .ok(),
+        };
         let commit_details = repo
             .update(cx, |repo, _| repo.show(commit_sha.clone()))
             .ok();

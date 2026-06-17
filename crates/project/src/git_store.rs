@@ -5663,6 +5663,28 @@ impl Repository {
         })
     }
 
+    /// Phase 3 US-011: load the diff between two commits. Used by the
+    /// "Compare with Selected" action in the Git Graph context menu. Only
+    /// supported on local repositories — the proto layer doesn't carry
+    /// range diffs today, so remote repos fall back to an error.
+    pub fn load_commit_range(
+        &mut self,
+        base: String,
+        head: String,
+    ) -> oneshot::Receiver<Result<CommitDiff>> {
+        let id = self.id;
+        self.send_job("load_commit_range", None, move |git_repo, cx| async move {
+            match git_repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.load_commit_range(base, head, cx).await
+                }
+                RepositoryState::Remote(_) => anyhow::bail!(
+                    "load_commit_range is not supported for remote repositories (id={id:?})"
+                ),
+            }
+        })
+    }
+
     pub fn file_history_changed_files(
         &mut self,
         paths: Vec<RepoPath>,

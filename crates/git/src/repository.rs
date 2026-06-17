@@ -931,6 +931,20 @@ pub trait GitRepository: Send + Sync {
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>>;
 
     fn load_commit(&self, commit: String, cx: AsyncApp) -> BoxFuture<'_, Result<CommitDiff>>;
+
+    /// Load the diff between two commits (`base..head`). Used by the Git
+    /// Graph's "Compare with selected" action to show what changed between
+    /// a chosen compare base and a head commit. Returns the same
+    /// `CommitDiff` shape as `load_commit`, but with old_text taken from
+    /// `base` and new_text taken from `head`. Statuses are derived from
+    /// `git diff --name-status base..head`.
+    fn load_commit_range(
+        &self,
+        base: String,
+        head: String,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<CommitDiff>>;
+
     fn blame(
         &self,
         path: RepoPath,
@@ -1517,6 +1531,139 @@ impl GitRepository for RealGitRepository {
                         } else {
                             old_text = Some(String::from_utf8_lossy(&parent_bytes).to_string());
                             new_text = Some(text);
+                        }
+                    }
+                    StatusCode::Added => new_text = Some(text),
+                    StatusCode::Deleted => old_text = Some(text),
+                    _ => continue,
+                }
+
+                files.push(CommitFile {
+                    path: RepoPath(Arc::from(rel_path)),
+                    old_text,
+                    new_text,
+                    is_binary,
+                })
+            }
+
+            Ok(CommitDiff { files })
+        })
+        .boxed()
+    }
+
+    fn load_commit_range(
+        &self,
+        base: String,
+        head: String,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<CommitDiff>> {
+        let git = self.git_binary();
+        cx.background_spawn(async move {
+            // `git diff --name-status base..head` produces the same
+            // `<status>\0<path>` records as `git show --name-status <sha>`,
+            // so we can reuse `parse_git_diff_name_status` to extract them.
+            let diff_output = git
+                .build_command(&[
+                    "diff",
+                    "--format=",
+                    "-z",
+                    "--no-renames",
+                    "--name-status",
+                ])
+                .arg(format!("{base}..{head}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .await
+                .context("starting git diff process")?;
+
+            let diff_stdout = String::from_utf8_lossy(&diff_output.stdout);
+            let changes = parse_git_diff_name_status(&diff_stdout);
+
+            let mut cat_file_process = git
+                .build_command(&["cat-file", "--batch=%(objectsize)"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context("starting git cat-file process")?;
+
+            let mut files = Vec::<CommitFile>::new();
+            let mut stdin = BufWriter::with_capacity(512, cat_file_process.stdin.take().unwrap());
+            let mut stdout = BufReader::new(cat_file_process.stdout.take().unwrap());
+            let mut info_line = String::new();
+            let mut newline = [b'\0'];
+            for (path, status_code) in changes {
+                // git-diff outputs `/`-delimited paths even on Windows.
+                let Some(rel_path) = RelPath::unix(path).log_err() else {
+                    continue;
+                };
+
+                match status_code {
+                    StatusCode::Modified => {
+                        // old blob lives in `base`, new blob lives in `head`.
+                        stdin.write_all(base.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                        stdin.write_all(head.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                    }
+                    StatusCode::Added => {
+                        stdin.write_all(head.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                    }
+                    StatusCode::Deleted => {
+                        stdin.write_all(base.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                    }
+                    _ => continue,
+                }
+                stdin.flush().await?;
+
+                info_line.clear();
+                stdout.read_line(&mut info_line).await?;
+
+                let len = info_line.trim_end().parse().with_context(|| {
+                    format!("invalid object size output from cat-file {info_line}")
+                })?;
+                let mut text_bytes = vec![0; len];
+                stdout.read_exact(&mut text_bytes).await?;
+                stdout.read_exact(&mut newline).await?;
+
+                let mut old_text = None;
+                let mut new_text = None;
+                let mut is_binary = is_binary_content(&text_bytes);
+                let text = if is_binary {
+                    String::new()
+                } else {
+                    String::from_utf8_lossy(&text_bytes).to_string()
+                };
+
+                match status_code {
+                    StatusCode::Modified => {
+                        info_line.clear();
+                        stdout.read_line(&mut info_line).await?;
+                        let len = info_line.trim_end().parse().with_context(|| {
+                            format!("invalid object size output from cat-file {}", info_line)
+                        })?;
+                        let mut head_bytes = vec![0; len];
+                        stdout.read_exact(&mut head_bytes).await?;
+                        stdout.read_exact(&mut newline).await?;
+                        is_binary = is_binary || is_binary_content(&head_bytes);
+                        if is_binary {
+                            old_text = Some(String::new());
+                            new_text = Some(String::new());
+                        } else {
+                            old_text = Some(text);
+                            new_text = Some(String::from_utf8_lossy(&head_bytes).to_string());
                         }
                     }
                     StatusCode::Added => new_text = Some(text),

@@ -114,6 +114,7 @@ impl BlameRenderer for GitBlameRenderer {
                                     workspace.clone(),
                                     None,
                                     None,
+                                    None,
                                     window,
                                     cx,
                                 )
@@ -356,6 +357,7 @@ impl BlameRenderer for GitBlameRenderer {
                                                         workspace.clone(),
                                                         None,
                                                         None,
+                                                        None,
                                                         window,
                                                         cx,
                                                     );
@@ -387,6 +389,7 @@ impl BlameRenderer for GitBlameRenderer {
             blame_entry.sha.to_string(),
             repository.downgrade(),
             workspace,
+            None,
             None,
             None,
             window,
