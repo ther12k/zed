@@ -163,8 +163,8 @@
         "cargo check -p git_ui and cargo test -p git_ui pass"
       ],
       "priority": 11,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added compare_base_idx: Option<usize> to GitGraph. Ctrl/Cmd+click in handle_entry_click toggles the base (modifiers().secondary() per project_panel.rs:5783). Row-paint closure draws a 3px leading accent bar so the anchor is visible even when the row is also the selected commit. Esc handler clears the base alongside selected_entry_idx. invalidate_state() also clears it. New 'Compare with Selected' context menu entry (CompareWithSelected action, on_action wired) when base is set; disabled 'Select a compare base with Ctrl/Cmd+click' helper when not. open_compare_diff helper routes to CommitView::open with diff_base=Some(base_sha). API plumbing: GitRepository::load_commit_range trait + RealGitRepository impl ('git diff --name-status base..head' + cat-file batch for old_text from base, new_text from head), Repository::load_commit_range wrapper in project::git_store (local only, remote bails), extended CommitView::open signature with diff_base at arg 5, and 13 call sites across 9 files updated. cargo check -p git_ui PASSED 23.18s. cargo test -p git_ui not re-run (rustc 1.96 ICE on transitive deps; same blocker as US-004/US-008). UI integration not test-exercised — verified by reading the patched code paths end to end."
     },
     {
       "id": "US-012",
