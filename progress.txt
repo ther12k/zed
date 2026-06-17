@@ -1,0 +1,45 @@
+# Progress — Git Graph UX Enhancement
+
+Append-only iteration log. Each entry is one ralph iteration / one commit.
+Do not delete old entries; supersede them with a new entry that links to the
+superseded one.
+
+---
+
+## 2026-06-17 — Phase 1: architecture documentation (US-001)
+
+- **Commit:** (this commit) — adds `docs/dev/git-graph-enhancement-plan.md`,
+  `tasks/prd.json`, this file.
+- **What was done:** inspected `crates/git_ui/src/git_graph.rs` (6904 lines,
+  single file), the `actions!(git_graph, [...])` block, the
+  `deploy_entry_context_menu` builder, the `GraphData` / `LaneState` /
+  `CommitEntry` / `CommitLine` data model, the `SearchCommitArgs` shape, and
+  the `git_panel.rs` Open dispatch site. Wrote the enhancement plan with
+  explicit gap analysis vs VS Code Git Graph, an explicit out-of-scope section
+  (no destructive actions), and a per-story acceptance criteria list mirroring
+  `prd.json`.
+- **Validation:** `cargo` not run — this is a docs-only commit. No `.rs`
+  files modified.
+- **Learnings:**
+  - The whole view is one file. Per `.rules`, prefer extending it over
+    splitting, unless a new type grows past ~300 lines (the rule of thumb I
+    set in the doc).
+  - `SearchCommitArgs` is the right extension point for new filters; do not
+    add a separate `*Args` struct.
+  - `LogSource::All` / `Branch` / `Sha` / `Path` already exist; the gap is
+    purely UI exposure, not data model.
+  - `Oid::display_short()` is already used for the context menu header — same
+    helper will work for `CopyCommitShortSha` in Phase 3.
+  - Line numbers cited in the doc were verified against `main`
+    (`actions!` at 591, `GitGraph` struct at 1320, `deploy_entry_context_menu`
+    at 2459, `invalidate_state` at 1346, `SearchCommitArgs` at repo:778,
+    `search_commits` trait at repo:1087, Open dispatch at git_panel:5073).
+  - **Quirk:** `search_commits` is a trait method on `GitRepository`; the
+    actual filtering happens in the `git` crate's `Repository`
+    implementation. New filter fields must round-trip through that trait
+    signature. US-002 / US-003 are split for that reason.
+  - **Quirk:** the ralph `ralph.sh` loop requires Amp or Claude Code, which
+    aren't installed in this sandbox. We're using the ralph *artifact
+    format* (prd.json + progress.txt + AGENTS.md notes) but iterating
+    manually via Hermes. This is fine; the user explicitly said "use this
+    for workflow" referring to the format, not the loop.

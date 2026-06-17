@@ -1,0 +1,197 @@
+{
+  "project": "zed-gitgraph",
+  "branchName": "feature/git-graph-vscode-like-ux",
+  "description": "Bring Zed's native Git Graph UX closer to VS Code Git Graph — Phase 1: docs, Phase 2: filters & search, Phase 3: safe context menu actions. No code copied from vscode-git-graph.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Phase 1: Document Git Graph architecture",
+      "description": "As an upstream contributor, I need a single doc that describes the current Git Graph code so I can plan changes without re-reading the file.",
+      "acceptanceCriteria": [
+        "docs/dev/git-graph-enhancement-plan.md exists",
+        "Lists source paths with line numbers (git_graph.rs, repository.rs, commit_view.rs, git_panel.rs)",
+        "Lists all git_graph::* actions",
+        "Lists existing context menu entries",
+        "Gap analysis table comparing Zed to VS Code Git Graph",
+        "Out-of-scope section explicitly excludes destructive actions",
+        "No .rs files modified",
+        "Single commit containing only docs and ralph scaffolding"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": "Doc written in this session. Phases 2/3 are broken into small stories below."
+    },
+
+    {
+      "id": "US-002",
+      "title": "P2-1: Extend SearchCommitArgs with new optional filters",
+      "description": "Add author_contains, ref_contains, message_contains, sha_prefix as Option<SharedString> fields to git::repository::SearchCommitArgs. Keep the existing query field for backward-compatible 'match-any' fallback.",
+      "acceptanceCriteria": [
+        "SearchCommitArgs gains four new Option<SharedString> fields with serde defaults",
+        "All call sites of SearchCommitArgs still compile",
+        "cargo check -p git passes"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "P2-2: Route new filters through Repository::search_commits",
+      "description": "Update the search_commits implementation to apply author/ref/message/sha filters on top of (or instead of) the existing message query, based on which field is Some.",
+      "acceptanceCriteria": [
+        "sha_prefix matches commit.sha.starts_with(prefix)",
+        "author_contains matches commit.author.email or commit.author.name contains substring",
+        "message_contains matches commit.message contains substring",
+        "ref_contains matches any ref name contains substring",
+        "Empty query + all filters None behaves identically to the pre-change path",
+        "cargo check -p git passes"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "P2-3: Wire new filter inputs in GitGraph search bar",
+      "description": "Add UI affordances in the search bar for author, ref, message, sha filters. Route each to the matching SearchCommitArgs field.",
+      "acceptanceCriteria": [
+        "Each filter has a labeled input or chip",
+        "Empty filters behave as before (single query field still works)",
+        "Unit test for filter routing (no live Repository needed)",
+        "cargo check -p git_ui and cargo test -p git_ui pass"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-005",
+      "title": "P2-4: Add ref filter picker (local/remote/tag checkboxes)",
+      "description": "Add a picker to the graph toolbar that lists known local branches, remote branches, and tags from the GitStore. Allow multi-select. Persist selection in SerializableItem state.",
+      "acceptanceCriteria": [
+        "Picker opens from a toolbar button",
+        "Local / remote / tag are visually distinct groups",
+        "Selection persists across tab close/reopen via SerializableItem",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-006",
+      "title": "P2-5: Add 'All branches / current branch' toggle",
+      "description": "Add a toggle to the graph toolbar that switches between LogSource::All and LogSource::Branch(HEAD). Toggle triggers load_commits and respects existing scroll-position preservation where possible.",
+      "acceptanceCriteria": [
+        "Toggle default state: current branch",
+        "Toggling rebuilds the graph with the new LogSource",
+        "No crash when the repository has no HEAD (empty repo)",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 6,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-007",
+      "title": "P2-6: Group ref badges (local / remote / tag) in commit row",
+      "description": "Render the ref badges for a commit as three visually distinct segments: local branches, remote branches, tags. Color-cue only, no new icons.",
+      "acceptanceCriteria": [
+        "Three segments visible per commit row that has refs",
+        "Order: local → remote → tag (left to right)",
+        "Visual snapshot test passes (added if no existing render test infra)",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 7,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-008",
+      "title": "P2-7: Unit tests for filter routing logic",
+      "description": "Add unit tests covering: empty filters fall through to old behavior, each filter applies independently, combined filters AND together, sha_prefix is case-insensitive.",
+      "acceptanceCriteria": [
+        "Tests colocated under #[cfg(test)] mod tests in git_graph.rs (or split module if extracted)",
+        "All new tests pass",
+        "cargo test -p git_ui passes"
+      ],
+      "priority": 8,
+      "passes": false,
+      "notes": ""
+    },
+
+    {
+      "id": "US-009",
+      "title": "P3-1: Add CopyCommitShortSha action and context menu entry",
+      "description": "Add CopyCommitShortSha to the actions! block. Add a 'Copy Short SHA' entry in deploy_entry_context_menu that writes commit.data.sha.display_short().to_string() to the clipboard.",
+      "acceptanceCriteria": [
+        "Action listed in actions!(git_graph, [...])",
+        "Context menu shows the entry for any commit",
+        "Clipboard contains the abbreviated SHA (typically 7 chars)",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 9,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-010",
+      "title": "P3-2: Add CopyCommitSubject action and context menu entry",
+      "description": "Add CopyCommitSubject action. 'Copy Subject' writes the first line of the commit message (parsed via ParsedCommitMessage or first newline split).",
+      "acceptanceCriteria": [
+        "Action listed in actions! block",
+        "Context menu shows 'Copy Subject'",
+        "Clipboard contains the first line of the message only (no body)",
+        "Empty message handled gracefully (entry disabled with helper text)",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 10,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-011",
+      "title": "P3-3: Add compare-base concept and CompareWithSelected action",
+      "description": "Introduce a second selected commit (compare base) selected via Ctrl/Cmd+click. Add CompareWithSelected action. In the context menu, when a compare base is set, show 'Compare with selected' opening a diff tab; otherwise show it disabled with helper text.",
+      "acceptanceCriteria": [
+        "Ctrl/Cmd+click sets the compare base (visual indicator on the row)",
+        "Esc or click on empty area clears the compare base",
+        "Action opens a diff tab between base and clicked commit",
+        "Helper text appears in context menu when no base is set",
+        "cargo check -p git_ui and cargo test -p git_ui pass"
+      ],
+      "priority": 11,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-012",
+      "title": "P3-4: Add OpenCommitDiff action and context menu entry",
+      "description": "Add OpenCommitDiff action. 'Open Commit Diff' reuses the existing OpenCommitView machinery but titles the tab 'Diff: {short_sha}' (or hand off to MultiDiffView for large file counts).",
+      "acceptanceCriteria": [
+        "Action listed in actions! block",
+        "Context menu shows 'Open Commit Diff'",
+        "Tab title reflects the diff (not the full commit view)",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-013",
+      "title": "P3-5: Update docs/src/git.md with new context menu entries",
+      "description": "Add a one-paragraph note in the user-facing Git docs listing the new copy / compare / open-diff actions. Follow the docs preprocessor convention (frontmatter title + description).",
+      "acceptanceCriteria": [
+        "docs/src/git.md updated",
+        "Frontmatter present",
+        "mdbook build still succeeds (or, if not run, change is syntax-valid markdown)",
+        "No external image links added"
+      ],
+      "priority": 13,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
