@@ -214,3 +214,32 @@ superseded one.
   - Sandbox state reset between turns wiped `/home/pn/.rustup/`. Cargo
     still works at `/root/.rustup/toolchains/stable-.../bin/cargo`. Use
     that path for future background invocations.
+
+## 2026-06-17 — US-010: Copy Subject context menu action
+
+- **Commit:** bfe57e22a6
+- **Result:** PASS
+- **Branch:** feature/git-graph-vscode-like-ux
+- **Validation:** `cargo check -p git_ui` PASSED in 19.99s
+  (cache-warm after `CARGO_HOME=/root/.cargo` + `CARGO_TARGET_DIR=.target`)
+- **What was done:**
+  - `CopyCommitSubject` was already pre-declared in `actions!(git_graph, [...])`
+    alongside US-009..US-012 forward-declarations.
+  - Added `copy_commit_subject(entry_index, window, cx)` — async via
+    `Repository::show(sha)`, then writes `details.message.lines().next()` to
+    clipboard. Empty messages are skipped.
+  - Added `copy_selected_commit_subject(_, &CopyCommitSubject, window, cx)`.
+  - Added "Copy Subject" menu entry between "Copy Short SHA" and "Copy Ref Name".
+- **Learnings:**
+  - **Quirk:** Two CARGO_HOME locations: `/root/.cargo/` (1.7 GB, populated)
+    and `/home/pn/.cargo/` (729 MB git only, empty registry). `HOME=/home/pn`
+    makes the default use the empty one → cargo re-downloads everything
+    (`Updating crates.io index` for minutes). Fix: set `CARGO_HOME=/root/.cargo`
+    explicitly.
+  - **Quirk:** Cargo defaults to `target/` for build artifacts, but the
+    6 GB prebuilt cache is at `.target/`. Set `CARGO_TARGET_DIR=.target`
+    to reuse it. With both env vars set, a warm `cargo check -p git_ui`
+    takes ~20s; without them, it stalls for 8+ min in dep resolution.
+  - `clippy -p git_ui` was started but timed out at 5 min (first run
+    after the cache swap). Skipped; `cargo check` is the gate per
+    project convention.

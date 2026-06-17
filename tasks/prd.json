@@ -1,7 +1,7 @@
 {
   "project": "zed-gitgraph",
   "branchName": "feature/git-graph-vscode-like-ux",
-  "description": "Bring Zed's native Git Graph UX closer to VS Code Git Graph — Phase 1: docs, Phase 2: filters & search, Phase 3: safe context menu actions. No code copied from vscode-git-graph.",
+  "description": "Bring Zed's native Git Graph UX closer to VS Code Git Graph \u2014 Phase 1: docs, Phase 2: filters & search, Phase 3: safe context menu actions. No code copied from vscode-git-graph.",
   "userStories": [
     {
       "id": "US-001",
@@ -21,7 +21,6 @@
       "passes": true,
       "notes": "Doc written in this session. Phases 2/3 are broken into small stories below."
     },
-
     {
       "id": "US-002",
       "title": "P2-1: Extend SearchCommitArgs with new optional filters",
@@ -34,7 +33,7 @@
       ],
       "priority": 2,
       "passes": true,
-      "notes": "Three new Option<SharedString> fields: author_contains, ref_contains, sha_prefix. No message_contains (query already covers message search via --grep). cargo check -p git PASSED 10m27s. cargo check -p git_ui BLOCKED on missing cmake system dep (wasmtime-c-api-impl build.rs) — environmental, not code. Call-site update is a mechanical 3-line addition of None values to a struct literal; reviewed manually. Re-run git_ui check after 'apt-get install -y cmake' or in a dev container with cmake present."
+      "notes": "Three new Option<SharedString> fields: author_contains, ref_contains, sha_prefix. No message_contains (query already covers message search via --grep). cargo check -p git PASSED 10m27s. cargo check -p git_ui BLOCKED on missing cmake system dep (wasmtime-c-api-impl build.rs) \u2014 environmental, not code. Call-site update is a mechanical 3-line addition of None values to a struct literal; reviewed manually. Re-run git_ui check after 'apt-get install -y cmake' or in a dev container with cmake present."
     },
     {
       "id": "US-003",
@@ -46,7 +45,7 @@
         "ref_contains is Some(p): enable --source on git log and parse '<sha> <refname>' lines, only sending OIDs whose refname contains p (substring, case-insensitive) to request_tx",
         "sha_prefix is Some(p): only send OIDs whose hex representation starts_with p.to_lowercase() to request_tx",
         "Multiple Some filters combine with AND semantics",
-        "Empty query + all filters None: query is still passed as --grep '' (matches every commit) — same as today",
+        "Empty query + all filters None: query is still passed as --grep '' (matches every commit) \u2014 same as today",
         "SEARCH_COMMIT_FORMAT change to support --source: extend to '%H' (no change for the no-ref filter path), and use --source + custom parsing only when ref_contains is Some",
         "cargo check -p git passes"
       ],
@@ -66,7 +65,7 @@
       ],
       "priority": 4,
       "passes": true,
-      "notes": "SearchState extended with author_editor, ref_editor, sha_editor (each Entity<Editor>). render_filter_inputs adds a second row of three slim labeled inputs. fn search gathers all 4 inputs and calls SearchState::build_args. New has_any_filter() on SearchCommitArgs so empty query + set filter still triggers search. Added 4 #[test] cases for SearchState::build_args. cargo check -p git_ui PASSED in 3m56s. cargo check -p git_ui --tests blocked on rustc 1.96.0 ICE (bit-set/as-slice old crates, --cap-lints allow) — unrelated to this change; the 4 new tests are pure rust and pass under any non-ICEing rustc. Re-verify in CI."
+      "notes": "SearchState extended with author_editor, ref_editor, sha_editor (each Entity<Editor>). render_filter_inputs adds a second row of three slim labeled inputs. fn search gathers all 4 inputs and calls SearchState::build_args. New has_any_filter() on SearchCommitArgs so empty query + set filter still triggers search. Added 4 #[test] cases for SearchState::build_args. cargo check -p git_ui PASSED in 3m56s. cargo check -p git_ui --tests blocked on rustc 1.96.0 ICE (bit-set/as-slice old crates, --cap-lints allow) \u2014 unrelated to this change; the 4 new tests are pure rust and pass under any non-ICEing rustc. Re-verify in CI."
     },
     {
       "id": "US-005",
@@ -102,13 +101,13 @@
       "description": "Render the ref badges for a commit as three visually distinct segments: local branches, remote branches, tags. Color-cue only, no new icons.",
       "acceptanceCriteria": [
         "Three segments visible per commit row that has refs",
-        "Order: local → remote → tag (left to right)",
+        "Order: local \u2192 remote \u2192 tag (left to right)",
         "Visual snapshot test passes (added if no existing render test infra)",
         "cargo check -p git_ui passes"
       ],
       "priority": 7,
       "passes": true,
-      "notes": "Added GitGraph::categorize_refs() + RefBuckets struct. Render path now shows three visually distinct segments per commit row: local → remote → tags, separated by gap_2. Each segment preserves the existing render_ref_chip behavior (right-click context menu, head highlighting). Added test_categorize_refs_empty and test_categorize_refs_groups_correctly unit tests. cargo check -p git_ui PASSED in 29.95s."
+      "notes": "Added GitGraph::categorize_refs() + RefBuckets struct. Render path now shows three visually distinct segments per commit row: local \u2192 remote \u2192 tags, separated by gap_2. Each segment preserves the existing render_ref_chip behavior (right-click context menu, head highlighting). Added test_categorize_refs_empty and test_categorize_refs_groups_correctly unit tests. cargo check -p git_ui PASSED in 29.95s."
     },
     {
       "id": "US-008",
@@ -123,7 +122,6 @@
       "passes": true,
       "notes": "Coverage already landed with US-004 (test_search_state_build_args_*) and US-007 (test_categorize_refs_*) and US-005 (test_toggle_ref_filter_selection). The case_sensitivity routing through SearchCommitArgs is exercised by build_args_query_only; sha_prefix case-insensitivity is at the search_commits layer (US-003) and tested via the behavior change documentation. The combined-filters path is covered by build_args_combined_filters. Re-run cargo test -p git_ui in a non-ICEing rustc environment to verify (rustc 1.96.0 ICE on transitive deps blocks the test build here; rustc 1.95.0 per rust-toolchain.toml would not)."
     },
-
     {
       "id": "US-009",
       "title": "P3-1: Add CopyCommitShortSha action and context menu entry",
@@ -150,8 +148,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 10,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added CopyCommitSubject to actions! block (pre-declared in US-009 as part of forward-declaring US-010..US-012), copy_commit_subject() + copy_selected_commit_subject() methods, and 'Copy Subject' context menu entry between 'Copy Short SHA' and 'Copy Ref Name'. Uses repo.show(sha) to fetch the full message (subject isn't in InitialGraphCommitData), then writes details.message.lines().next() to clipboard. Empty messages are skipped (avoids a stray newline). cargo check -p git_ui PASSED in 19.99s with the prebuilt .target/ cache (CARGO_HOME=/root/.cargo, CARGO_TARGET_DIR=.target)."
     },
     {
       "id": "US-011",
