@@ -2664,6 +2664,61 @@ impl GitGraph {
         self.copy_commit_short_sha(selected_entry_index, cx);
     }
 
+    /// Phase 3 US-010: copy the first line (subject) of the commit
+    /// message to the clipboard. Fetches commit details asynchronously
+    /// via `Repository::show` since `subject` isn't part of
+    /// `InitialGraphCommitData` (it's only populated after the async
+    /// commit-data load).
+    fn copy_commit_subject(
+        &mut self,
+        entry_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(commit) = self.graph_data.commits.get(entry_index).cloned() else {
+            return;
+        };
+        let Some(repo) = self.get_repository(cx) else {
+            return;
+        };
+        let sha = commit.data.sha.to_string();
+        let details_rx = repo.update(cx, |repo, _cx| repo.show(sha));
+        cx.spawn_in(window, async move |_this, cx| {
+            let details = match details_rx.await {
+                Ok(Ok(d)) => d,
+                _ => return,
+            };
+            // Subject is the first line of the commit message; for
+            // empty messages, copy nothing (avoids a stray newline).
+            let subject = details
+                .message
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if subject.is_empty() {
+                return;
+            }
+            cx.update(|_window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(subject));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn copy_selected_commit_subject(
+        &mut self,
+        _: &CopyCommitSubject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected_entry_index) = self.selected_entry_idx else {
+            return;
+        };
+        self.copy_commit_subject(selected_entry_index, window, cx);
+    }
+
     fn copy_commit_tag(&mut self, entry_index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(commit) = self.graph_data.commits.get(entry_index) else {
             return;
@@ -2836,6 +2891,13 @@ impl GitGraph {
                     Some(CopyCommitShortSha.boxed_clone()),
                     window.handler_for(&git_graph, move |this, _window, cx| {
                         this.copy_commit_short_sha(index, cx);
+                    }),
+                )
+                .entry(
+                    "Copy Subject",
+                    Some(CopyCommitSubject.boxed_clone()),
+                    window.handler_for(&git_graph, move |this, window, cx| {
+                        this.copy_commit_subject(index, window, cx);
                     }),
                 )
                 .when_some(ref_name.clone(), |menu, ref_name| {
@@ -4486,6 +4548,7 @@ impl Render for GitGraph {
             }))
             .on_action(cx.listener(Self::copy_selected_commit_sha))
             .on_action(cx.listener(Self::copy_selected_commit_short_sha))
+            .on_action(cx.listener(Self::copy_selected_commit_subject))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
