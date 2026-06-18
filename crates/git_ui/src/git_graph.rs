@@ -804,6 +804,11 @@ actions!(
         ScrollDown,
         /// Toggles the selected commit's changed files between flat and tree views.
         ToggleChangedFilesView,
+        /// Toggles whether remote refs (origin/main etc.) appear in the
+        /// inline pills. Does not change the underlying `log_source`; the
+        /// commit list is unchanged, only the visible pills shrink.
+        /// Added in Phase 4 US-017.
+        ToggleShowRemoteBranches,
     ]
 );
 
@@ -1611,6 +1616,12 @@ pub struct GitGraph {
     /// for a fresh Git Graph). When false, the graph shows all refs.
     /// Mirrors the underlying `log_source`: `Branch("HEAD")` vs `All`.
     current_branch_only: bool,
+    /// Phase 4 US-017: whether remote refs (origin/main etc.) appear in
+    /// the inline pills. Defaults to true so users see them by default;
+    /// toggling to false hides them from every row but does NOT change
+    /// the underlying `log_source` (the commit list is the same; only
+    /// the visible pills shrink).
+    show_remote_branches: bool,
 }
 
 impl GitGraph {
@@ -1818,6 +1829,10 @@ impl GitGraph {
             // `log_source` into the struct and would invalidate a
             // subsequent `matches!` use.
             current_branch_only: !matches!(log_source, LogSource::All),
+            // Phase 4 US-017: remote refs visible by default; the new
+            // "Show Remote Branches" checkbox in the top filter bar can
+            // hide them at runtime without rebuilding the graph.
+            show_remote_branches: true,
             log_source,
             log_order,
             commit_details_split_state: cx.new(|_cx| SplitState::new()),
@@ -2201,9 +2216,21 @@ impl GitGraph {
                                 .overflow_hidden()
                                 .children((!commit.data.ref_names.is_empty()).then(|| {
                                     let head_branch = head_branch_name.clone();
+                                    // Phase 4 US-017: when `show_remote_branches`
+                                    // is false, drop entries that classify as
+                                    // Remote from the per-row pill list. Local
+                                    // and Tag pills are unaffected.
+                                    let visible_refs = commit
+                                        .data
+                                        .ref_names
+                                        .iter()
+                                        .filter(|name| {
+                                            self.show_remote_branches
+                                                || ref_kind(name.as_ref()) != RefKind::Remote
+                                        });
                                     h_flex()
                                         .gap_1()
-                                        .children(commit.data.ref_names.iter().map(|name| {
+                                        .children(visible_refs.map(|name| {
                                             let kind = ref_kind(name.as_ref());
                                             let pill_color = branch_color(name.as_ref());
                                             let is_head = Self::is_head_ref(
@@ -3370,6 +3397,20 @@ impl GitGraph {
         cx.notify();
     }
 
+    /// Phase 4 US-017: toggle whether remote refs appear in the inline
+    /// pills. Cheap operation — only the row render needs to re-filter;
+    /// the commit list and `log_source` are unchanged.
+    #[allow(dead_code)] // wired up by the top filter bar (US-017 slice 2)
+    fn toggle_show_remote_branches(
+        &mut self,
+        _: &ToggleShowRemoteBranches,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_remote_branches = !self.show_remote_branches;
+        cx.notify();
+    }
+
     /// Open the ref-filter picker modal. Fetches branches asynchronously
     /// from the GitStore; when the result arrives, builds the picker and
     /// stores it on `ref_filter_picker` so the render path can show it as
@@ -3598,8 +3639,15 @@ impl GitGraph {
                             ),
                     )
                     .children((!ref_names.is_empty()).then(|| {
+                        // Phase 4 US-017: same remote-ref filter as the row
+                        // render. Commit-detail panel pills respect the
+                        // global Show Remote Branches toggle.
+                        let visible = ref_names.iter().filter(|name| {
+                            self.show_remote_branches
+                                || ref_kind(name.as_ref()) != RefKind::Remote
+                        });
                         h_flex().gap_1().flex_wrap().justify_center().children(
-                            ref_names.iter().map(|name| {
+                            visible.map(|name| {
                                 let kind = ref_kind(name.as_ref());
                                 let pill_color = branch_color(name.as_ref());
                                 let is_head = Self::is_head_ref(name.as_ref(), &head_branch_name);
@@ -7802,5 +7850,51 @@ mod tests {
         assert_ne!(local, remote);
         assert_ne!(remote, tag);
         assert_ne!(local, tag);
+    }
+
+    /// Phase 4 US-017: helper that mirrors the per-row filter predicate
+    /// used in `render_table_rows` / the commit-detail panel. Kept as a
+    /// free function so the test module can exercise it directly.
+    fn visible_refs<'a>(
+        show_remote: bool,
+        names: &'a [SharedString],
+    ) -> Vec<&'a SharedString> {
+        names
+            .iter()
+            .filter(|name| show_remote || ref_kind(name.as_ref()) != RefKind::Remote)
+            .collect()
+    }
+
+    #[test]
+    fn test_show_remote_branches_default_keeps_all_refs() {
+        // When the toggle is on (default), every kind passes through,
+        // including Remote entries like origin/main.
+        let refs: Vec<SharedString> = vec![
+            "main".into(),
+            "origin/main".into(),
+            "tag: v1.0".into(),
+            "refs/remotes/origin/feature".into(),
+        ];
+        let visible = visible_refs(true, &refs);
+        assert_eq!(visible.len(), 4);
+    }
+
+    #[test]
+    fn test_show_remote_branches_off_hides_remote_pills() {
+        // When the toggle is off, only Local and Tag refs survive.
+        let refs: Vec<SharedString> = vec![
+            "main".into(),
+            "origin/main".into(),
+            "tag: v1.0".into(),
+            "refs/remotes/origin/feature".into(),
+        ];
+        let visible = visible_refs(false, &refs);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            vec!["main".to_string(), "tag: v1.0".to_string()]
+        );
     }
 }
