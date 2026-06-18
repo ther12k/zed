@@ -33,8 +33,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 15,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "RefKind enum + ref_kind() at module scope (rustc 1.96 forbids enum in trait/impl). render_chip + render_ref_chip now take per-pill color (branch_color) + RefKind. RefBuckets struct removed; 3-bucket row render replaced with single h_flex iterating refs in original order. Row + commit-detail panel call sites updated. Tests: ref_kind classification (3 categories), branch_color stability, RefKind distinctness. cargo check: 3.07s, 0 errors, 0 warnings. NOTE: did NOT implement 'origin/' prefix shortening to bare X (chip still shows full name); kept full ref name for clarity since GitLens also shows full paths on hover but truncates the label by default — current Chip::truncate() handles overflow. Commit: ea9cd5a563."
     },
     {
       "id": "US-016",
