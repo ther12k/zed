@@ -1,0 +1,120 @@
+{
+  "version": "0.4.0",
+  "branchName": "feature/git-graph-vscode-like-ux-v0.4",
+  "description": "Phase 4 of the VS Code Git Graph UX parity work. Make the zed Git Graph visually match GitLens: top filter bar, inline ref pills with per-branch color, single-line rows, merge-commit styling, tighter density. Phase 1-3 (filters, search, context menu, compare, OpenCommitDiff) is already done in v0.3.0-alpha and is the baseline.",
+  "userStories": [
+    {
+      "id": "US-014",
+      "title": "P4-1: Per-branch color hash",
+      "description": "Add a stable per-branch color helper so each ref name (branch / tag / remote) maps to a consistent accent color. Same name → same color across reloads. Used by the new ref-pill rendering in US-015 and the graph lane colors in US-016.",
+      "acceptanceCriteria": [
+        "New function branch_color(name: &str) -> Hsla (or Cow<'_, str> -> Hsla) in crates/git_ui/src/git_graph.rs (private to the file, or pub(crate) in a small new module if needed for tests)",
+        "Hash is deterministic — same input always returns the same output (snapshot test or two-call equality assertion)",
+        "At least 6 visually distinct hue buckets (blue, green, purple, orange, red, teal — adjust to match what gpui exposes via cx.theme().accents() and any extra palette helper)",
+        "Saturation and lightness clamped to a consistent range (e.g. saturation 0.6-0.85, lightness 0.5-0.65) so no pills look washed-out or neon",
+        "Unit test for branch_color stability: call twice with same name, assert equal; call with two different names, assert (likely) different",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 14,
+      "passes": true,
+      "notes": "Added fn branch_color(name: &str) -> Hsla in crates/git_ui/src/git_graph.rs (placed right after accent_colors_count). Uses FNV-1a 32-bit hash, mapped to 6 hue buckets (h = (hash % 6) / 6). Saturation 0.7, lightness 0.55, alpha 1.0 — clamped by code, not by random. Three unit tests in mod tests: test_branch_color_is_stable (same input twice -> same output), test_branch_color_saturation_and_lightness_clamped (6 names, all return s in [0.6, 0.85] and l in [0.45, 0.65]), test_branch_color_produces_distinct_hues (6 names -> at least 3 distinct hues, allowing for 6-bucket collisions). Hsla does not implement PartialEq, so the stable test uses a local assert_hsla_eq helper that compares fields with f32::EPSILON tolerance. Code commit: bae5fba1dc. cargo check -p git_ui PASSED 35.13s with one expected 'unused function' warning (the function is wired up by US-015 in the next story). cargo test not re-run (rustc 1.96 ICE on transitive deps; same blocker as US-004/008/011/012)."
+    },
+    {
+      "id": "US-015",
+      "title": "P4-2: Render refs as inline rounded pills",
+      "description": "Replace the existing grouped ref badges (local/remote/tag) with inline rounded pills placed before the commit message on each row. Each pill is colored by US-014's branch_color and shows the ref name. For 'origin/X' refs, the pill text is the short X (e.g. 'HEAD' for 'origin/HEAD'), with a small 'origin' prefix marker. This is the biggest visual win toward GitLens parity.",
+      "acceptanceCriteria": [
+        "Refactor the existing categorize_refs / RefBuckets logic to expose a flat Vec<(ref_name, ref_kind, color)> for a commit (one entry per ref)",
+        "Render each entry as a rounded pill: bg = branch_color(name), text color = white, padding 1-2px horizontal, 1px vertical, font size = text_xs (or current text_sm if xxs unavailable)",
+        "Pills laid out horizontally before the commit description, with a small gap between pills",
+        "For 'origin/X' refs: pill text shows just 'X' (drop the 'origin/' prefix in the text). A separate small dark-gray 'origin' marker pill may appear before it to indicate remote provenance, matching the GitLens screenshot",
+        "Pills keep their existing right-click context menu (Copy Ref Name, etc.) — no behavior regression",
+        "Long ref names (e.g. feature/jenis-pengajuan) display in full, not truncated",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 15,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-016",
+      "title": "P4-3: Single-line commit row layout (drop author/date/commit columns)",
+      "description": "Drop the 5-column row layout (graph + description + date + author + commit) in favor of a single-line row matching GitLens: graph column on the left, then inline pills, then description taking all remaining width. Author/date/commit-hash columns are hidden by default. The graph column width is tightened.",
+      "acceptanceCriteria": [
+        "Row layout: graph column (lane + dot) on the left, then ref pills (from US-015), then commit message taking all remaining horizontal space",
+        "Date, author, and commit-hash columns are removed (or hidden via a feature flag if downstream tests rely on them)",
+        "Graph column width ≈ 24px (down from current ~40-50px)",
+        "Message text is not truncated by author/date column widths",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 16,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-017",
+      "title": "P4-4: Top filter bar (Repo / Branches / Show Remote Branches)",
+      "description": "Add a dedicated filter bar above the graph matching GitLens: 'Repo:' dropdown, 'Branches:' dropdown (Show All / Current Branch / specific branch), 'Show Remote Branches' checkbox. Currently the only filters live in the search toolbar mixed with text inputs. The new bar is a separate row above the graph and above the existing search inputs.",
+      "acceptanceCriteria": [
+        "New toolbar row above the graph, contains three controls in this order: 'Repo:' dropdown, 'Branches:' dropdown, 'Show Remote Branches' checkbox",
+        "Repo dropdown lists the current repo (or all repos if multi-repo); default = current repo",
+        "Branches dropdown options: 'Show All' (default), 'Current Branch' (alias for LogSource::Branch(HEAD)), and one entry per known local branch",
+        "Show Remote Branches checkbox: when unchecked, remote refs (origin/X) are hidden from pills (US-015 must filter on this)",
+        "Selecting a non-default Branches option calls fetch_initial_graph_data with the matching LogSource",
+        "Repo dropdown change is a no-op for now (multi-repo support is a separate story); just expose the control",
+        "The existing search input + author/ref/sha filters from Phase 2 stay in their own row below the new filter bar",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 17,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-018",
+      "title": "P4-5: Render merge commits specially (italic + dim + node cap)",
+      "description": "Detect merge commits (commits with more than one parent) and render them with a distinct visual: commit description in italic + dim color, and a small extra cap on the commit node. This is GitLens's signature merge-commit styling.",
+      "acceptanceCriteria": [
+        "Merge commit detection: in the render loop, check commit.data.parents.len() > 1 (verify field name in the current InitialGraphCommitData / GraphData types — may be parents or parent_shas)",
+        "Merge commit description renders in italic with a dimmed color (e.g. Color::Muted or .opacity(0.7))",
+        "Merge commit node is drawn with a small half-disc cap above the regular circle, in the merging lane's color",
+        "Non-merge commits are unchanged from US-016's layout",
+        "Unit test for the merge detection helper (commit data fixture with 1 vs 2 parents)",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 18,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-019",
+      "title": "P4-6: Tighten row density (~20px rows)",
+      "description": "Reduce the row height from the current ~32px to ~20px to match GitLens's compact density. Lower ROW_VERTICAL_PADDING, possibly reduce font size for the description.",
+      "acceptanceCriteria": [
+        "ROW_VERTICAL_PADDING (or equivalent in row_height) reduced so total row height is 18-22px at default text size",
+        "Description font size = text_xs if available, else text_sm with tighter line height",
+        "Pills from US-015 still fit comfortably inside the new row height (no clipping)",
+        "Graph node size unchanged",
+        "cargo check -p git_ui passes"
+      ],
+      "priority": 19,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-020",
+      "title": "P4-7: Update docs/src/git.md with new visual elements",
+      "description": "Document the new visual elements added in Phase 4: per-branch color pills, top filter bar, merge commit styling, single-line row layout. Update the existing 'Git Graph' section in docs/src/git.md.",
+      "acceptanceCriteria": [
+        "docs/src/git.md 'Git Graph' section mentions the top filter bar (Repo / Branches / Show Remote Branches)",
+        "Mentions inline ref pills with per-branch colors",
+        "Mentions merge commit styling",
+        "Mentions single-line row layout (no separate author/date columns)",
+        "Frontmatter present, no external image links added",
+        "mdbook not run; manual fence/H2 count validates markdown structure"
+      ],
+      "priority": 20,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
