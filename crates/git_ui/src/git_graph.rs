@@ -73,7 +73,11 @@ const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
 const CUSTOM_GIT_COMMANDS_DOCS_SLUG: &str = "tasks#custom-git-commands";
 // Extra vertical breathing room added to the UI line height when computing
 // the git graph's row height, so commit dots and lines have space around them.
-const ROW_VERTICAL_PADDING: Pixels = px(4.0);
+// Phase 4 US-019: tightened from 4.0 → 2.0 so the table row matches GitLens's
+// ~20px density. Combined with LabelSize::XSmall subject text (below), the
+// default-font row height lands at ~21px which is still tall enough to fit
+// the LabelSize::Small pill chips from US-015 without clipping.
+const ROW_VERTICAL_PADDING: Pixels = px(2.0);
 
 struct CopiedState {
     copied_at: Option<Instant>,
@@ -2229,12 +2233,14 @@ impl GitGraph {
                         })
                         .unwrap_or_default();
                     HighlightedLabel::from_ranges(subject, highlight_ranges)
+                        .size(LabelSize::XSmall)
                         .when(!is_selected, |c| c.color(Color::Muted))
                         .when(is_merge, |c| c.italic())
                         .truncate()
                         .into_any_element()
                 } else {
                     Label::new(subject)
+                        .size(LabelSize::XSmall)
                         .when(!is_selected, |c| c.color(Color::Muted))
                         .when(is_merge, |c| c.italic())
                         .truncate()
