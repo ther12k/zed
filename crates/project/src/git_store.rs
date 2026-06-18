@@ -3055,6 +3055,12 @@ impl GitStore {
         let search_args = SearchCommitArgs {
             query: SharedString::from(envelope.payload.query),
             case_sensitive: envelope.payload.case_sensitive,
+            // The remote (proto) SearchCommits envelope doesn't yet carry
+            // the new filter fields; until the protocol is extended, the
+            // remote search path is effectively query+case_sensitive only.
+            author_contains: None,
+            ref_contains: None,
+            sha_prefix: None,
         };
 
         let (request_tx, request_rx) = async_channel::unbounded();
@@ -5653,6 +5659,28 @@ impl Repository {
                             .collect::<Result<Vec<_>>>()?,
                     })
                 }
+            }
+        })
+    }
+
+    /// Phase 3 US-011: load the diff between two commits. Used by the
+    /// "Compare with Selected" action in the Git Graph context menu. Only
+    /// supported on local repositories — the proto layer doesn't carry
+    /// range diffs today, so remote repos fall back to an error.
+    pub fn load_commit_range(
+        &mut self,
+        base: String,
+        head: String,
+    ) -> oneshot::Receiver<Result<CommitDiff>> {
+        let id = self.id;
+        self.send_job("load_commit_range", None, move |git_repo, cx| async move {
+            match git_repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.load_commit_range(base, head, cx).await
+                }
+                RepositoryState::Remote(_) => anyhow::bail!(
+                    "load_commit_range is not supported for remote repositories (id={id:?})"
+                ),
             }
         })
     }

@@ -778,6 +778,28 @@ impl LogSource {
 pub struct SearchCommitArgs {
     pub query: SharedString,
     pub case_sensitive: bool,
+    /// Optional substring match against commit author name or email.
+    /// Passed to `git log --author=<pattern>` when set.
+    pub author_contains: Option<SharedString>,
+    /// Optional substring match against any ref name that reaches the commit
+    /// (local branches, remote branches, tags). Implemented via
+    /// `git log --source` and a per-line filter on the ref name segment.
+    pub ref_contains: Option<SharedString>,
+    /// Optional commit SHA prefix. Matches `Oid::to_string().starts_with(...)`
+    /// case-insensitively. Applied client-side after `git log` returns each
+    /// commit, since `git log` has no native SHA-prefix filter.
+    pub sha_prefix: Option<SharedString>,
+}
+
+impl SearchCommitArgs {
+    /// True if any of the optional filters (author / ref / SHA) is set.
+    /// Used by callers that need to know whether to run a search even
+    /// when the main `query` field is empty.
+    pub fn has_any_filter(&self) -> bool {
+        self.author_contains.is_some()
+            || self.ref_contains.is_some()
+            || self.sha_prefix.is_some()
+    }
 }
 
 pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static str {
@@ -909,6 +931,20 @@ pub trait GitRepository: Send + Sync {
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>>;
 
     fn load_commit(&self, commit: String, cx: AsyncApp) -> BoxFuture<'_, Result<CommitDiff>>;
+
+    /// Load the diff between two commits (`base..head`). Used by the Git
+    /// Graph's "Compare with selected" action to show what changed between
+    /// a chosen compare base and a head commit. Returns the same
+    /// `CommitDiff` shape as `load_commit`, but with old_text taken from
+    /// `base` and new_text taken from `head`. Statuses are derived from
+    /// `git diff --name-status base..head`.
+    fn load_commit_range(
+        &self,
+        base: String,
+        head: String,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<CommitDiff>>;
+
     fn blame(
         &self,
         path: RepoPath,
@@ -1495,6 +1531,139 @@ impl GitRepository for RealGitRepository {
                         } else {
                             old_text = Some(String::from_utf8_lossy(&parent_bytes).to_string());
                             new_text = Some(text);
+                        }
+                    }
+                    StatusCode::Added => new_text = Some(text),
+                    StatusCode::Deleted => old_text = Some(text),
+                    _ => continue,
+                }
+
+                files.push(CommitFile {
+                    path: RepoPath(Arc::from(rel_path)),
+                    old_text,
+                    new_text,
+                    is_binary,
+                })
+            }
+
+            Ok(CommitDiff { files })
+        })
+        .boxed()
+    }
+
+    fn load_commit_range(
+        &self,
+        base: String,
+        head: String,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<CommitDiff>> {
+        let git = self.git_binary();
+        cx.background_spawn(async move {
+            // `git diff --name-status base..head` produces the same
+            // `<status>\0<path>` records as `git show --name-status <sha>`,
+            // so we can reuse `parse_git_diff_name_status` to extract them.
+            let diff_output = git
+                .build_command(&[
+                    "diff",
+                    "--format=",
+                    "-z",
+                    "--no-renames",
+                    "--name-status",
+                ])
+                .arg(format!("{base}..{head}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .await
+                .context("starting git diff process")?;
+
+            let diff_stdout = String::from_utf8_lossy(&diff_output.stdout);
+            let changes = parse_git_diff_name_status(&diff_stdout);
+
+            let mut cat_file_process = git
+                .build_command(&["cat-file", "--batch=%(objectsize)"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context("starting git cat-file process")?;
+
+            let mut files = Vec::<CommitFile>::new();
+            let mut stdin = BufWriter::with_capacity(512, cat_file_process.stdin.take().unwrap());
+            let mut stdout = BufReader::new(cat_file_process.stdout.take().unwrap());
+            let mut info_line = String::new();
+            let mut newline = [b'\0'];
+            for (path, status_code) in changes {
+                // git-diff outputs `/`-delimited paths even on Windows.
+                let Some(rel_path) = RelPath::unix(path).log_err() else {
+                    continue;
+                };
+
+                match status_code {
+                    StatusCode::Modified => {
+                        // old blob lives in `base`, new blob lives in `head`.
+                        stdin.write_all(base.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                        stdin.write_all(head.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                    }
+                    StatusCode::Added => {
+                        stdin.write_all(head.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                    }
+                    StatusCode::Deleted => {
+                        stdin.write_all(base.as_bytes()).await?;
+                        stdin.write_all(b":").await?;
+                        stdin.write_all(path.as_bytes()).await?;
+                        stdin.write_all(b"\n").await?;
+                    }
+                    _ => continue,
+                }
+                stdin.flush().await?;
+
+                info_line.clear();
+                stdout.read_line(&mut info_line).await?;
+
+                let len = info_line.trim_end().parse().with_context(|| {
+                    format!("invalid object size output from cat-file {info_line}")
+                })?;
+                let mut text_bytes = vec![0; len];
+                stdout.read_exact(&mut text_bytes).await?;
+                stdout.read_exact(&mut newline).await?;
+
+                let mut old_text = None;
+                let mut new_text = None;
+                let mut is_binary = is_binary_content(&text_bytes);
+                let text = if is_binary {
+                    String::new()
+                } else {
+                    String::from_utf8_lossy(&text_bytes).to_string()
+                };
+
+                match status_code {
+                    StatusCode::Modified => {
+                        info_line.clear();
+                        stdout.read_line(&mut info_line).await?;
+                        let len = info_line.trim_end().parse().with_context(|| {
+                            format!("invalid object size output from cat-file {}", info_line)
+                        })?;
+                        let mut head_bytes = vec![0; len];
+                        stdout.read_exact(&mut head_bytes).await?;
+                        stdout.read_exact(&mut newline).await?;
+                        is_binary = is_binary || is_binary_content(&head_bytes);
+                        if is_binary {
+                            old_text = Some(String::new());
+                            new_text = Some(String::new());
+                        } else {
+                            old_text = Some(text);
+                            new_text = Some(String::from_utf8_lossy(&head_bytes).to_string());
                         }
                     }
                     StatusCode::Added => new_text = Some(text),
@@ -3135,6 +3304,34 @@ impl GitRepository for RealGitRepository {
             args.push("--grep");
             args.push(search_args.query.as_str());
 
+            // Treat empty-string filters as "no filter" so that an empty
+            // input field on the UI doesn't accidentally exclude all commits.
+            let author_filter = search_args
+                .author_contains
+                .as_ref()
+                .filter(|s| !s.is_empty());
+            let ref_filter = search_args
+                .ref_contains
+                .as_ref()
+                .filter(|s| !s.is_empty());
+            let sha_filter = search_args
+                .sha_prefix
+                .as_ref()
+                .filter(|s| !s.is_empty());
+
+            if let Some(author) = author_filter {
+                args.push("--author");
+                args.push(author.as_str());
+            }
+
+            // --source changes the per-line output from "<sha>" to
+            // "<sha>\t<refname>"; only enable it when we actually need to
+            // filter by ref, so the no-filter path keeps its simple format.
+            let has_ref_filter = ref_filter.is_some();
+            if has_ref_filter {
+                args.push("--source");
+            }
+
             args.extend(log_source.get_args()?);
             let mut command = git.build_command(&args);
             command.stdout(Stdio::piped());
@@ -3154,11 +3351,56 @@ impl GitRepository for RealGitRepository {
                     break;
                 }
 
-                let sha = line_buffer.trim_end_matches('\n');
+                let line = line_buffer.trim_end_matches('\n');
 
-                if let Ok(oid) = Oid::from_str(sha)
-                    && request_tx.send(oid).await.is_err()
-                {
+                // With --source the line is "<sha>\t<refname>"; without it
+                // the line is just "<sha>". Split on the first tab so we can
+                // pick the ref segment for filtering while still parsing the
+                // sha from the same position in either case.
+                let (sha_str, ref_name) = if has_ref_filter {
+                    match line.split_once('\t') {
+                        Some((sha, rest)) => (sha, Some(rest)),
+                        None => (line, None),
+                    }
+                } else {
+                    (line, None)
+                };
+
+                if let Some(pattern) = ref_filter {
+                    let Some(actual_ref) = ref_name else {
+                        // --source still emits commits that have no reaching
+                        // ref; skip them when a ref filter is active.
+                        continue;
+                    };
+                    let matches = if search_args.case_sensitive {
+                        actual_ref.contains(pattern.as_str())
+                    } else {
+                        actual_ref
+                            .to_lowercase()
+                            .contains(&pattern.to_lowercase())
+                    };
+                    if !matches {
+                        continue;
+                    }
+                }
+
+                let Ok(oid) = Oid::from_str(sha_str) else {
+                    continue;
+                };
+
+                if let Some(prefix) = sha_filter {
+                    // SHA hex is always lowercase in git; compare both
+                    // sides lowercased so the user can type either case.
+                    if !oid
+                        .to_string()
+                        .to_lowercase()
+                        .starts_with(&prefix.to_lowercase())
+                    {
+                        continue;
+                    }
+                }
+
+                if request_tx.send(oid).await.is_err() {
                     break;
                 }
             }

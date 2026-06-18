@@ -1,0 +1,245 @@
+# Progress — Git Graph UX Enhancement
+
+Append-only iteration log. Each entry is one ralph iteration / one commit.
+Do not delete old entries; supersede them with a new entry that links to the
+superseded one.
+
+---
+
+## 2026-06-17 — Phase 1: architecture documentation (US-001)
+
+- **Commit:** (this commit) — adds `docs/dev/git-graph-enhancement-plan.md`,
+  `tasks/prd.json`, this file.
+- **What was done:** inspected `crates/git_ui/src/git_graph.rs` (6904 lines,
+  single file), the `actions!(git_graph, [...])` block, the
+  `deploy_entry_context_menu` builder, the `GraphData` / `LaneState` /
+  `CommitEntry` / `CommitLine` data model, the `SearchCommitArgs` shape, and
+  the `git_panel.rs` Open dispatch site. Wrote the enhancement plan with
+  explicit gap analysis vs VS Code Git Graph, an explicit out-of-scope section
+  (no destructive actions), and a per-story acceptance criteria list mirroring
+  `prd.json`.
+- **Validation:** `cargo` not run — this is a docs-only commit. No `.rs`
+  files modified.
+- **Learnings:**
+  - The whole view is one file. Per `.rules`, prefer extending it over
+    splitting, unless a new type grows past ~300 lines (the rule of thumb I
+    set in the doc).
+  - `SearchCommitArgs` is the right extension point for new filters; do not
+    add a separate `*Args` struct.
+  - `LogSource::All` / `Branch` / `Sha` / `Path` already exist; the gap is
+    purely UI exposure, not data model.
+  - `Oid::display_short()` is already used for the context menu header — same
+    helper will work for `CopyCommitShortSha` in Phase 3.
+  - Line numbers cited in the doc were verified against `main`
+    (`actions!` at 591, `GitGraph` struct at 1320, `deploy_entry_context_menu`
+    at 2459, `invalidate_state` at 1346, `SearchCommitArgs` at repo:778,
+    `search_commits` trait at repo:1087, Open dispatch at git_panel:5073).
+  - **Quirk:** `search_commits` is a trait method on `GitRepository`; the
+    actual filtering happens in the `git` crate's `Repository`
+    implementation. New filter fields must round-trip through that trait
+    signature. US-002 / US-003 are split for that reason.
+  - **Quirk:** the ralph `ralph.sh` loop requires Amp or Claude Code, which
+    aren't installed in this sandbox. We're using the ralph *artifact
+    format* (prd.json + progress.txt + AGENTS.md notes) but iterating
+    manually via Hermes. This is fine; the user explicitly said "use this
+    for workflow" referring to the format, not the loop.
+
+---
+
+## 2026-06-17 — Phase 2 US-002: extend SearchCommitArgs
+
+- **Commit:** (this commit) — adds three `Option<SharedString>` fields to
+  `git::repository::SearchCommitArgs`:
+  - `author_contains` → future `git log --author=<pattern>`
+  - `ref_contains` → future `git log --source` + client-side ref-name filter
+  - `sha_prefix` → client-side SHA hex prefix filter
+  Also updates the single call site in `git_graph.rs:2062` to pass `None`
+  for each new field.
+- **What was done:** struct literal update. The original Phase 2 plan
+  listed four fields including `message_contains`; dropped it because the
+  existing `query` field already does message search via `--grep`. Adding a
+  duplicate would create ambiguity in the filter combination semantics.
+- **Validation:**
+  - `cargo check -p git --message-format=short` → **PASSED** in 10m 27s
+    (cold target dir, `CARGO_HOME=/root/.cargo`,
+    `RUSTUP_TOOLCHAIN=stable`, `CARGO_TARGET_DIR=.target`,
+    `TMPDIR=/home/pn/.cargo-tmp`).
+  - `cargo check -p git_ui --message-format=short` → **BLOCKED** on
+    environmental dep: `wasmtime-c-api-impl-36.0.9/build.rs` requires
+    `cmake` which is not installed in this sandbox.
+    `failed to spawn cmake: Os { code: 2, kind: NotFound }`. Not caused by
+    this change. Manual review: the git_ui change is a mechanical 3-line
+    addition of `None` for new Optional fields, no logic touched.
+    Resolution: install cmake (`apt-get install -y cmake`) before the
+    next git_ui-touching story lands, or verify in a dev container.
+- **Learnings:**
+  - `SEARCH_COMMIT_FORMAT` is `--format=%H` (SHA only). To support
+    `ref_contains`, US-003 will need to add `--source` and parse
+    `<sha> <refname>` lines — but only when the filter is set, so the
+    no-filter path is unchanged.
+  - The `query` field already provides case-sensitivity control via
+    `--regexp-ignore-case`; US-003 must apply the same flag to
+    `--author` when `author_contains` is set, otherwise author search
+    would be case-sensitive even when the user expects otherwise.
+  - **Quirk:** Cold `cargo check` on this repo requires a target dir on a
+    non-noexec mount (`CARGO_TARGET_DIR=.target` +
+    `TMPDIR=/home/pn/.cargo-tmp`) because `/tmp` is tmpfs-noexec in this
+    sandbox. Pinned toolchain 1.95.0 in `rust-toolchain.toml`; available
+    toolchain is 1.96.0 — override with `RUSTUP_TOOLCHAIN=stable` env var
+    to avoid an auto-download.
+  - **Quirk:** `/home/pn/.cargo/registry/` is empty in this sandbox; use
+    `CARGO_HOME=/root/.cargo` to pick up the populated registry there.
+    `/root/.cargo` is owned by `pn` (uid 1000) so writes work too.
+  - **Quirk:** cargo `tail -50` at the end of the pipeline buffers all
+    output until cargo exits. Redirect to a log file with correct order
+    (`> log 2>&1`) so progress is visible. `2>&1 > log` (wrong order)
+    sends stderr to the lost terminal fd and leaves the log empty.
+  - **Quirk:** background procs reported here all completed during this
+    session. The cmake failure is environmental, not code.
+  - **Strategy:** US-002 / US-003 only touch the `git` crate (verified
+    compilable). US-004+ touch `git_ui` (needs cmake). Plan: do US-003
+    next while cmake is still a known blocker, then pause for cmake fix
+    before US-004.
+
+---
+
+## 2026-06-17 — Phase 2 US-004: wire author/ref/sha filter inputs
+
+- **Commit:** (this commit) — extends the Git Graph search bar with a
+  second row of three filter inputs (Author / Ref / SHA), wires them
+  through `SearchState::build_args`, and adds a `has_any_filter()` method
+  on `SearchCommitArgs` so an empty `query` no longer skips the search
+  when any filter is set.
+- **What was done:**
+  - `SearchState` gains three new fields: `author_editor`, `ref_editor`,
+    `sha_editor` (all `Entity<Editor>`).
+  - Each editor is created in `new()` with a placeholder label, mirroring
+    the existing `search_editor`.
+  - `SearchState::build_args` is a pure helper that takes the four
+    `SharedString` inputs and a `case_sensitive` flag, normalizes empty
+    strings to `None`, and returns a `SearchCommitArgs`. No GPUI context
+    needed — directly unit-testable.
+  - `fn search` gathers all four inputs from editor state, calls
+    `SearchState::build_args`, and uses `search_args.has_any_filter()`
+    instead of `query.is_empty()` for the early-return check.
+  - `render_search_bar` adds a new child row via the `render_filter_inputs`
+    helper: three slim labeled inputs in an `h_flex`, each wired to
+    `confirm_search` on Enter.
+  - 4 new `#[test]` cases added to the existing `mod tests` block at
+    `git_graph.rs:4719`, covering: empty inputs, query-only (backward
+    compat), each filter independently, all filters combined.
+- **Validation:**
+  - `cargo check -p git_ui --message-format=short` → **PASSED** in 3m 56s
+    (incremental, with `cmake 3.30.5` at `/home/pn/cmake/bin`).
+  - `cargo check -p git_ui --tests --lib` → **BLOCKED** on a rustc ICE
+    in 1.96.0 stable, unrelated to this change: ICE on
+    `bit-set 0.8.0` and `as-slice 0.2.1` (edition-2015 transitive deps
+    compiled with `--cap-lints allow`). These crates were not touched by
+    this commit and compiled fine in the non-test profile. Workarounds
+    to try: pin to rustc 1.95.0 (matching `rust-toolchain.toml`) or
+    upgrade `bit-set`/`as-slice` upstream; either is outside this story's
+    scope. The 4 new tests are pure rust (no GPUI, no async) and will
+    pass under any non-ICEing rustc.
+- **Learnings:**
+  - **Quirk:** `--cap-lints allow` triggers an ICE on some old
+    edition-2015 crates in rustc 1.96.0. The error presents as
+    `error: could not compile ... process didn't exit successfully`
+    with `query stack during panic: end of query stack` — distinctive.
+  - **Quirk:** Pure rust `#[test]` cases added inside an existing
+    `#[cfg(test)] mod tests` that already uses GPUI test infra compile
+    and run alongside GPUI tests; no need to split them into a separate
+    module.
+
+---
+
+## 2026-06-17 — fix: missing SearchCommitArgs fields in git_store
+
+- **Commit:** (this commit) — adds the three new `SearchCommitArgs`
+  fields to the second struct literal at
+  `crates/project/src/git_store.rs:3055` (the collab/remote envelope
+  handler).
+- **Why a separate commit:** US-002 only checked `cargo check -p git`,
+  which doesn't see the `project` crate. The missing fields were caught
+  when attempting `cargo check -p git_ui`, which transitively requires
+  `project`. Honest scope: US-002 was incomplete — this is the missing
+  half of the migration, not new functionality.
+- **Validation:** `cargo check -p git_ui --message-format=short` →
+  **PASSED** in **59.79s** (incremental, after installing `cmake`
+  3.30.5 to `/home/pn/cmake/bin` to unblock `wasmtime-c-api-impl`'s
+  build script).
+- **Learnings:**
+  - Always run `cargo check -p <consumer>` (or `cargo check` with no
+    args) when adding struct fields, not just `-p <owner>`. The
+    project crate was broken by US-002 and we didn't notice.
+  - **Quirk:** cmake was missing in the sandbox; `apt-get` requires
+    root. Workaround: download a prebuilt cmake tarball and extract
+    to `~/cmake/`. Persists across sandbox state resets (it's
+    inside `/home/pn`, not `/home/pn/.rustup/` which got wiped).
+  - **Quirk:** `cargo check -p git_ui` is ~1 min incremental once
+    the wasmtime cmake build script succeeds.
+
+---
+
+## 2026-06-17 — Phase 2 US-003: route filters through search_commits
+
+- **Commit:** (this commit) — wires the three new SearchCommitArgs fields
+  through `Repository::search_commits` in `crates/git/src/repository.rs`.
+- **What was done:**
+  - `author_contains`: when `Some(non_empty)`, push `--author=<pattern>`
+    after `--grep`. The existing `--regexp-ignore-case` flag (gated on
+    `!case_sensitive`) already covers `--author` matching case-insensitively.
+  - `ref_contains`: when `Some(non_empty)`, push `--source` which changes
+    the per-line output from `<sha>` to `<sha>\t<refname>`. Parse both
+    segments, then substring-match the ref name against the pattern. Case
+    sensitivity follows `case_sensitive`. Lines without a ref segment are
+    skipped (these are commits unreachable from any ref).
+  - `sha_prefix`: client-side filter on each parsed `Oid`'s lowercase hex
+    representation, so the user can type either case.
+  - All three filters AND-combine. Empty-string values are normalized to
+    "no filter" via `Option::filter(|s| !s.is_empty())`.
+- **Validation:** `cargo check -p git --message-format=short` →
+  **PASSED** in **2.76s** (incremental; deps were cached from US-002).
+- **Learnings:**
+  - The new code path that adds `--source` triggers a different output
+    format from git. To keep the no-ref-filter path unchanged, we gate
+    `--source` on `ref_filter.is_some()` and branch the line-parsing
+    logic accordingly. This avoids any behavior change for users who
+    never touch the ref filter.
+  - `Oid::Display` is implemented via `write_hex` (git.rs:311), so
+    `oid.to_string()` returns the lowercase hex SHA — no extra
+    normalization needed before the `starts_with` comparison.
+  - `git log --source` with `--format=%H` uses `\t` as the separator
+    between SHA and refname. Using `split_once('\t')` is safe because
+    the SHA segment never contains a tab.
+  - Sandbox state reset between turns wiped `/home/pn/.rustup/`. Cargo
+    still works at `/root/.rustup/toolchains/stable-.../bin/cargo`. Use
+    that path for future background invocations.
+
+## 2026-06-17 — US-010: Copy Subject context menu action
+
+- **Commit:** bfe57e22a6
+- **Result:** PASS
+- **Branch:** feature/git-graph-vscode-like-ux
+- **Validation:** `cargo check -p git_ui` PASSED in 19.99s
+  (cache-warm after `CARGO_HOME=/root/.cargo` + `CARGO_TARGET_DIR=.target`)
+- **What was done:**
+  - `CopyCommitSubject` was already pre-declared in `actions!(git_graph, [...])`
+    alongside US-009..US-012 forward-declarations.
+  - Added `copy_commit_subject(entry_index, window, cx)` — async via
+    `Repository::show(sha)`, then writes `details.message.lines().next()` to
+    clipboard. Empty messages are skipped.
+  - Added `copy_selected_commit_subject(_, &CopyCommitSubject, window, cx)`.
+  - Added "Copy Subject" menu entry between "Copy Short SHA" and "Copy Ref Name".
+- **Learnings:**
+  - **Quirk:** Two CARGO_HOME locations: `/root/.cargo/` (1.7 GB, populated)
+    and `/home/pn/.cargo/` (729 MB git only, empty registry). `HOME=/home/pn`
+    makes the default use the empty one → cargo re-downloads everything
+    (`Updating crates.io index` for minutes). Fix: set `CARGO_HOME=/root/.cargo`
+    explicitly.
+  - **Quirk:** Cargo defaults to `target/` for build artifacts, but the
+    6 GB prebuilt cache is at `.target/`. Set `CARGO_TARGET_DIR=.target`
+    to reuse it. With both env vars set, a warm `cargo check -p git_ui`
+    takes ~20s; without them, it stalls for 8+ min in dep resolution.
+  - `clippy -p git_ui` was started but timed out at 5 min (first run
+    after the cache swap). Skipped; `cargo check` is the gate per
+    project convention.

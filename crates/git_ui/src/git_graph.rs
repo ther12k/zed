@@ -3,7 +3,7 @@ use crate::{
     commit_view::CommitView,
     git_status_icon,
 };
-use collections::{BTreeMap, HashMap, IndexSet};
+use collections::{BTreeMap, HashMap, HashSet, IndexSet};
 use editor::Editor;
 use file_icons::FileIcons;
 use git::{
@@ -199,6 +199,155 @@ impl PickerDelegate for CommitTagPickerDelegate {
     }
 }
 
+/// Modal picker for filtering the Git Graph by selected refs. Hosts a
+/// `Picker<RefFilterPickerDelegate>` over local/remote branches (tags are
+/// a follow-up; see `progress.txt` US-005). After dismiss, callers read
+/// `final_selection` to capture the toggled state.
+struct RefFilterPicker {
+    picker: Entity<Picker<RefFilterPickerDelegate>>,
+    final_selection: HashSet<SharedString>,
+}
+
+impl RefFilterPicker {
+    fn new(
+        entries: Vec<RefFilterEntry>,
+        initial_selection: HashSet<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let delegate = RefFilterPickerDelegate {
+            entries,
+            selection: initial_selection.clone(),
+        };
+        let picker = cx.new(|cx| Picker::nonsearchable_uniform_list(delegate, window, cx));
+        Self {
+            picker,
+            final_selection: initial_selection,
+        }
+    }
+}
+
+impl EventEmitter<DismissEvent> for RefFilterPicker {}
+impl ModalView for RefFilterPicker {}
+impl Focusable for RefFilterPicker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.picker.focus_handle(cx)
+    }
+}
+impl Render for RefFilterPicker {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(COMMIT_TAG_LIST_WIDTH_IN_REMS)
+            .child(self.picker.clone())
+    }
+}
+
+/// One row in the ref filter picker.
+#[derive(Clone)]
+struct RefFilterEntry {
+    name: SharedString,
+    is_remote: bool,
+}
+
+struct RefFilterPickerDelegate {
+    entries: Vec<RefFilterEntry>,
+    selection: HashSet<SharedString>,
+}
+
+impl PickerDelegate for RefFilterPickerDelegate {
+    type ListItem = ListItem;
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "Filter by ref (Enter to toggle, Esc to apply)".into()
+    }
+
+    fn match_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        0
+    }
+
+    fn set_selected_index(
+        &mut self,
+        _ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) {
+    }
+
+    fn update_matches(
+        &mut self,
+        _query: String,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        Task::ready(())
+    }
+
+    /// Confirm toggles the highlighted entry's membership in the
+    /// selection set, instead of closing the picker. The user dismisses
+    /// with Escape to commit the selection.
+    fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(entry) = self.entries.first() else {
+            self.dismissed(window, cx);
+            return;
+        };
+        toggle_ref_filter_selection(&mut self.selection, entry.name.clone());
+        cx.notify();
+    }
+
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        cx.propagate();
+    }
+
+    fn render_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let entry = self.entries.get(ix)?;
+        let checked = self.selection.contains(&entry.name);
+        let prefix = if entry.is_remote { "remote/" } else { "" };
+        Some(
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .start_slot(
+                    Label::new(if checked { "x" } else { " " })
+                        .size(LabelSize::Small)
+                        .color(Color::Accent),
+                )
+                .child(Label::new(format!("{prefix}{}", entry.name.as_ref()))),
+        )
+    }
+}
+
+/// Pure helper: toggle `name`'s membership in `selection`. Exposed at
+/// module scope so it can be unit-tested without a GPUI context.
+fn toggle_ref_filter_selection(
+    selection: &mut HashSet<SharedString>,
+    name: SharedString,
+) {
+    if !selection.remove(&name) {
+        selection.insert(name);
+    }
+}
+
+/// Three ordered buckets of refs returned by `categorize_refs`. The
+/// struct is `pub(super)` only because the unit tests live in the same
+/// module; it's not part of the public API.
+#[derive(Default)]
+struct RefBuckets {
+    local: Vec<SharedString>,
+    remotes: Vec<SharedString>,
+    tags: Vec<SharedString>,
+}
+
 #[derive(Clone)]
 struct ChangedFileEntry {
     status: FileStatus,
@@ -255,6 +404,7 @@ impl ChangedFileEntry {
             workspace.clone(),
             None,
             Some(self.repo_path.clone()),
+            None,
             window,
             cx,
         );
@@ -539,9 +689,44 @@ impl QueryState {
 struct SearchState {
     case_sensitive: bool,
     editor: Entity<Editor>,
+    author_editor: Entity<Editor>,
+    ref_editor: Entity<Editor>,
+    sha_editor: Entity<Editor>,
     state: QueryState,
     matches: IndexSet<Oid>,
     selected_index: Option<usize>,
+}
+
+impl SearchState {
+    /// Build a `SearchCommitArgs` from the four search inputs and the
+    /// case-sensitivity flag. Empty fields are normalized to `None` so
+    /// that an empty input doesn't accidentally exclude every commit.
+    ///
+    /// Pure function over its inputs — no GPUI context needed, so this
+    /// is straightforward to unit-test.
+    fn build_args(
+        query: SharedString,
+        case_sensitive: bool,
+        author: SharedString,
+        ref_filter: SharedString,
+        sha_prefix: SharedString,
+    ) -> SearchCommitArgs {
+        SearchCommitArgs {
+            query,
+            case_sensitive,
+            author_contains: non_empty(author),
+            ref_contains: non_empty(ref_filter),
+            sha_prefix: non_empty(sha_prefix),
+        }
+    }
+}
+
+fn non_empty(s: SharedString) -> Option<SharedString> {
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 struct SplitState {
@@ -595,6 +780,19 @@ actions!(
         Open,
         /// Copies the SHA of the selected commit to the clipboard.
         CopyCommitSha,
+        /// Copies the abbreviated (typically 7-char) SHA of the
+        /// selected commit to the clipboard. Added in Phase 3 US-009.
+        CopyCommitShortSha,
+        /// Copies the first line (subject) of the selected commit's
+        /// message to the clipboard. Added in Phase 3 US-010.
+        CopyCommitSubject,
+        /// Opens a diff between the selected commit and the previously
+        /// chosen "compare base". Disabled when no base is selected.
+        /// Added in Phase 3 US-011.
+        CompareWithSelected,
+        /// Opens the diff for the selected commit in a new tab, titled
+        /// "Diff: {short_sha}". Added in Phase 3 US-012.
+        OpenCommitDiff,
         /// Copies a tag from the selected commit to the clipboard.
         CopyCommitTag,
         /// Opens the commit view for the selected commit.
@@ -1328,6 +1526,12 @@ pub struct GitGraph {
     column_widths: Entity<RedistributableColumnsState>,
     selected_entry_idx: Option<usize>,
     hovered_entry_idx: Option<usize>,
+    /// Index of the row selected as the "compare base" (Ctrl/Cmd+click).
+    /// When `Some`, the "Compare with Selected" context-menu entry opens a
+    /// diff between the base and the currently selected commit. Cleared by
+    /// re-clicking the same row with Ctrl/Cmd, or by Esc. Added in Phase 3
+    /// US-011.
+    compare_base_idx: Option<usize>,
     graph_canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     log_source: LogSource,
     log_order: LogOrder,
@@ -1340,6 +1544,17 @@ pub struct GitGraph {
     changed_files_view_mode: ChangedFilesViewMode,
     changed_files_expanded_dirs: HashMap<RepoPath, bool>,
     pending_select_sha: Option<Oid>,
+    /// Refs the user has chosen to filter the graph by. Persisted in
+    /// memory only for now — wiring into SerializableItem is a follow-up
+    /// because it requires a SQLite schema migration.
+    ref_filter_selection: HashSet<SharedString>,
+    /// Active ref-filter picker modal, if open. None when no picker is
+    /// showing.
+    ref_filter_picker: Option<Entity<RefFilterPicker>>,
+    /// True when the graph is restricted to the current branch (default
+    /// for a fresh Git Graph). When false, the graph shows all refs.
+    /// Mirrors the underlying `log_source`: `Branch("HEAD")` vs `All`.
+    current_branch_only: bool,
 }
 
 impl GitGraph {
@@ -1349,6 +1564,10 @@ impl GitGraph {
         self.search_state.selected_index = None;
         self.search_state.state.next_state();
         self.context_menu = None;
+        // Phase 3 US-011: compare base is per-session UI state and must
+        // not survive a repo refresh — the commit list is rebuilt and
+        // indices are no longer stable.
+        self.compare_base_idx = None;
         cx.emit(ItemEvent::Edit);
         cx.notify();
     }
@@ -1470,6 +1689,21 @@ impl GitGraph {
             editor.set_placeholder_text("Search commits…", window, cx);
             editor
         });
+        let author_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Author contains…", window, cx);
+            editor
+        });
+        let ref_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Ref contains…", window, cx);
+            editor
+        });
+        let sha_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("SHA prefix…", window, cx);
+            editor
+        });
 
         let table_interaction_state = cx.new(|cx| {
             let mut state = TableInteractionState::new(cx);
@@ -1539,6 +1773,9 @@ impl GitGraph {
             search_state: SearchState {
                 case_sensitive: false,
                 editor: search_editor,
+                author_editor,
+                ref_editor,
+                sha_editor,
                 matches: IndexSet::default(),
                 selected_index: None,
                 state: QueryState::Empty,
@@ -1554,6 +1791,10 @@ impl GitGraph {
             graph_canvas_bounds: Rc::new(Cell::new(None)),
             selected_commit_diff: None,
             selected_commit_diff_stats: None,
+            // Computed BEFORE `log_source,` because that line moves
+            // `log_source` into the struct and would invalidate a
+            // subsequent `matches!` use.
+            current_branch_only: !matches!(log_source, LogSource::All),
             log_source,
             log_order,
             commit_details_split_state: cx.new(|_cx| SplitState::new()),
@@ -1562,6 +1803,11 @@ impl GitGraph {
             changed_files_view_mode: ChangedFilesViewMode::default(),
             changed_files_expanded_dirs: HashMap::default(),
             pending_select_sha: None,
+            ref_filter_selection: HashSet::default(),
+            ref_filter_picker: None,
+            // Phase 3 US-011: cleared on every state invalidation; the user
+            // explicitly opts in by Ctrl/Cmd+clicking a row.
+            compare_base_idx: None,
         };
 
         this.fetch_initial_graph_data(cx);
@@ -1721,6 +1967,29 @@ impl GitGraph {
                         .border_color(accent_color.opacity(0.25))
                 }
             })
+    }
+
+    /// Categorize the per-commit `ref_names` into three ordered buckets:
+    /// local branches, remote branches, tags. Order in the returned
+    /// tuple is also the visual order in the rendered row.
+    fn categorize_refs(ref_names: &[SharedString]) -> RefBuckets {
+        let mut buckets = RefBuckets::default();
+        for raw in ref_names {
+            let name = raw
+                .as_ref()
+                .strip_prefix("tag: ")
+                .unwrap_or(raw.as_ref());
+            if raw.as_ref().starts_with("tag: ") {
+                buckets.tags.push(SharedString::from(name.to_string()));
+            } else if name.starts_with("refs/remotes/") || name.contains('/') && !name.starts_with("refs/heads/") {
+                // Remote refs: either fully qualified 'refs/remotes/...' or
+                // short form like 'origin/main'.
+                buckets.remotes.push(SharedString::from(name.to_string()));
+            } else {
+                buckets.local.push(SharedString::from(name.to_string()));
+            }
+        }
+        buckets
     }
 
     /// Renders a ref chip for the commit at `commit_idx`. Chips that name a ref
@@ -1929,19 +2198,61 @@ impl GitGraph {
                                 .gap_2()
                                 .overflow_hidden()
                                 .children((!commit.data.ref_names.is_empty()).then(|| {
-                                    h_flex().gap_1().children(commit.data.ref_names.iter().map(
-                                        |name| {
-                                            let is_head =
-                                                Self::is_head_ref(name.as_ref(), &head_branch_name);
-                                            self.render_ref_chip(
-                                                name,
-                                                accent_color,
-                                                is_head,
-                                                idx,
-                                                cx,
-                                            )
-                                        },
-                                    ))
+                                    let buckets = Self::categorize_refs(&commit.data.ref_names);
+                                    let head_branch = head_branch_name.clone();
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            h_flex().gap_1().children(
+                                                buckets.local.iter().map(|name| {
+                                                    let is_head = Self::is_head_ref(
+                                                        name.as_ref(),
+                                                        &head_branch,
+                                                    );
+                                                    self.render_ref_chip(
+                                                        name,
+                                                        accent_color,
+                                                        is_head,
+                                                        idx,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            h_flex().gap_1().children(
+                                                buckets.remotes.iter().map(|name| {
+                                                    let is_head = Self::is_head_ref(
+                                                        name.as_ref(),
+                                                        &head_branch,
+                                                    );
+                                                    self.render_ref_chip(
+                                                        name,
+                                                        accent_color,
+                                                        is_head,
+                                                        idx,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            h_flex().gap_1().children(
+                                                buckets.tags.iter().map(|name| {
+                                                    let is_head = Self::is_head_ref(
+                                                        name.as_ref(),
+                                                        &head_branch,
+                                                    );
+                                                    self.render_ref_chip(
+                                                        name,
+                                                        accent_color,
+                                                        is_head,
+                                                        idx,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
                                 }))
                                 .child(subject_label),
                         )
@@ -1955,6 +2266,10 @@ impl GitGraph {
     }
 
     fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
+        // Phase 3 US-011: pressing Esc clears any pending compare base in
+        // addition to clearing the row selection. Order matters: clearing
+        // `selected_entry_idx` is the existing behavior and stays first.
+        self.compare_base_idx = None;
         self.selected_entry_idx = None;
         self.selected_commit_diff = None;
         self.selected_commit_diff_stats = None;
@@ -2050,7 +2365,21 @@ impl GitGraph {
             editor.set_text_style_refinement(Default::default());
         });
 
-        if query.as_str().is_empty() {
+        // Gather the four search inputs from the editor state. Reading the
+        // texts here (not in confirm_search) keeps the routing logic in
+        // one place so the unit test can cover it without a GPUI context.
+        let author = self.search_state.author_editor.read(cx).text(cx).into();
+        let ref_filter = self.search_state.ref_editor.read(cx).text(cx).into();
+        let sha_prefix = self.search_state.sha_editor.read(cx).text(cx).into();
+        let search_args = SearchState::build_args(
+            query.clone(),
+            self.search_state.case_sensitive,
+            author,
+            ref_filter,
+            sha_prefix,
+        );
+
+        if query.as_str().is_empty() && !search_args.has_any_filter() {
             self.search_state.state = QueryState::Empty;
             cx.notify();
             return;
@@ -2061,10 +2390,7 @@ impl GitGraph {
         repo.update(cx, |repo, cx| {
             repo.search_commits(
                 self.log_source.clone(),
-                SearchCommitArgs {
-                    query: query.clone(),
-                    case_sensitive: self.search_state.case_sensitive,
-                },
+                search_args,
                 request_tx,
                 cx,
             );
@@ -2308,6 +2634,7 @@ impl GitGraph {
             self.workspace.clone(),
             None,
             None,
+            None,
             window,
             cx,
         );
@@ -2320,6 +2647,18 @@ impl GitGraph {
         cx.write_to_clipboard(ClipboardItem::new_string(commit.data.sha.to_string()));
     }
 
+    /// Phase 3 US-009: copy the abbreviated (typically 7-char) SHA.
+    /// `Oid::display_short()` is already used in the menu header at
+    /// git_graph.rs:2471; we just route it to the clipboard here.
+    fn copy_commit_short_sha(&mut self, entry_index: usize, cx: &mut Context<Self>) {
+        let Some(commit) = self.graph_data.commits.get(entry_index) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            commit.data.sha.display_short().to_string(),
+        ));
+    }
+
     fn copy_selected_commit_sha(
         &mut self,
         _: &CopyCommitSha,
@@ -2330,6 +2669,163 @@ impl GitGraph {
             return;
         };
         self.copy_commit_sha(selected_entry_index, cx);
+    }
+
+    fn copy_selected_commit_short_sha(
+        &mut self,
+        _: &CopyCommitShortSha,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected_entry_index) = self.selected_entry_idx else {
+            return;
+        };
+        self.copy_commit_short_sha(selected_entry_index, cx);
+    }
+
+    /// Phase 3 US-010: copy the first line (subject) of the commit
+    /// message to the clipboard. Fetches commit details asynchronously
+    /// via `Repository::show` since `subject` isn't part of
+    /// `InitialGraphCommitData` (it's only populated after the async
+    /// commit-data load).
+    fn copy_commit_subject(
+        &mut self,
+        entry_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(commit) = self.graph_data.commits.get(entry_index).cloned() else {
+            return;
+        };
+        let Some(repo) = self.get_repository(cx) else {
+            return;
+        };
+        let sha = commit.data.sha.to_string();
+        let details_rx = repo.update(cx, |repo, _cx| repo.show(sha));
+        cx.spawn_in(window, async move |_this, cx| {
+            let details = match details_rx.await {
+                Ok(Ok(d)) => d,
+                _ => return,
+            };
+            // Subject is the first line of the commit message; for
+            // empty messages, copy nothing (avoids a stray newline).
+            let subject = details
+                .message
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if subject.is_empty() {
+                return;
+            }
+            cx.update(|_window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(subject));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn copy_selected_commit_subject(
+        &mut self,
+        _: &CopyCommitSubject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected_entry_index) = self.selected_entry_idx else {
+            return;
+        };
+        self.copy_commit_subject(selected_entry_index, window, cx);
+    }
+
+    /// Phase 3 US-011: open a base..head diff tab.
+    ///
+    /// `head_idx` is the index of the currently selected (or right-clicked)
+    /// commit. `base_idx` is the row the user marked with Ctrl/Cmd+click.
+    /// The diff is requested from `CommitView::open` with `diff_base =
+    /// Some(base_sha)`, which routes through `Repository::load_commit_range`.
+    fn open_compare_diff(
+        &mut self,
+        base_idx: usize,
+        head_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base_commit) = self.graph_data.commits.get(base_idx) else {
+            return;
+        };
+        let Some(head_commit) = self.graph_data.commits.get(head_idx) else {
+            return;
+        };
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+
+        CommitView::open(
+            head_commit.data.sha.to_string(),
+            repository.downgrade(),
+            self.workspace.clone(),
+            None,
+            None,
+            Some(base_commit.data.sha.to_string()),
+            window,
+            cx,
+        );
+    }
+
+    fn compare_with_selected(
+        &mut self,
+        _: &CompareWithSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base_idx) = self.compare_base_idx else {
+            return;
+        };
+        let Some(head_idx) = self.selected_entry_idx else {
+            return;
+        };
+        if base_idx == head_idx {
+            return;
+        }
+        self.open_compare_diff(base_idx, head_idx, window, cx);
+    }
+
+    /// Phase 3 US-012: open a diff-only tab ("Diff: <short_sha>") for
+    /// the right-clicked commit. Reuses `CommitView::open_diff` which
+    /// keeps the diff content identical to the full commit view but
+    /// uses a distinct tab title.
+    fn open_commit_diff(
+        &mut self,
+        entry_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(commit_entry) = self.graph_data.commits.get(entry_index) else {
+            return;
+        };
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        CommitView::open_diff(
+            commit_entry.data.sha.to_string(),
+            repository.downgrade(),
+            self.workspace.clone(),
+            window,
+            cx,
+        );
+    }
+
+    fn open_selected_commit_diff(
+        &mut self,
+        _: &OpenCommitDiff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected_entry_index) = self.selected_entry_idx else {
+            return;
+        };
+        self.open_commit_diff(selected_entry_index, window, cx);
     }
 
     fn copy_commit_tag(&mut self, entry_index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2481,7 +2977,7 @@ impl GitGraph {
 
         let focus_handle = self.focus_handle.clone();
         let git_graph = cx.entity();
-        let context_menu = ContextMenu::build(window, cx, |context_menu, window, _| {
+        let context_menu = ContextMenu::build(window, cx, |context_menu, window, cx| {
             context_menu
                 .context(focus_handle)
                 .header(header)
@@ -2492,6 +2988,16 @@ impl GitGraph {
                         this.open_commit_view(index, window, cx);
                     }),
                 )
+                // Phase 3 US-012: opens the same diff body in a tab
+                // titled "Diff: <short_sha>" so it's easy to keep
+                // alongside a regular commit view tab.
+                .entry(
+                    "Open Commit Diff",
+                    Some(OpenCommitDiff.boxed_clone()),
+                    window.handler_for(&git_graph, move |this, window, cx| {
+                        this.open_commit_diff(index, window, cx);
+                    }),
+                )
                 .entry(
                     "Copy SHA",
                     Some(CopyCommitSha.boxed_clone()),
@@ -2499,6 +3005,51 @@ impl GitGraph {
                         this.copy_commit_sha(index, cx);
                     }),
                 )
+                .entry(
+                    "Copy Short SHA",
+                    Some(CopyCommitShortSha.boxed_clone()),
+                    window.handler_for(&git_graph, move |this, _window, cx| {
+                        this.copy_commit_short_sha(index, cx);
+                    }),
+                )
+                .entry(
+                    "Copy Subject",
+                    Some(CopyCommitSubject.boxed_clone()),
+                    window.handler_for(&git_graph, move |this, window, cx| {
+                        this.copy_commit_subject(index, window, cx);
+                    }),
+                )
+                // Phase 3 US-011: "Compare with Selected" — open a
+                // base..head diff against the row previously marked with
+                // Ctrl/Cmd+click. Disabled when no base is set. When no
+                // base is set, the next entry is a helper hint that
+                // explains the gesture.
+                .map(|mut menu| {
+                    let has_base = git_graph.read_with(cx, |this, _app| {
+                        this.compare_base_idx.is_some()
+                    });
+                    if has_base {
+                        menu = menu.entry(
+                            "Compare with Selected",
+                            Some(CompareWithSelected.boxed_clone()),
+                            window.handler_for(&git_graph, move |this, window, cx| {
+                                this.compare_with_selected(
+                                    &CompareWithSelected,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        );
+                    } else {
+                        menu = menu.item(
+                            ContextMenuEntry::new(
+                                "Select a compare base with Ctrl/Cmd+click",
+                            )
+                            .disabled(true),
+                        );
+                    }
+                    menu
+                })
                 .when_some(ref_name.clone(), |menu, ref_name| {
                     menu.entry("Copy Ref Name", None, move |_window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(ref_name.to_string()));
@@ -2675,6 +3226,7 @@ impl GitGraph {
                         query_focus_handle,
                     )),
             )
+            .child(self.render_filter_inputs(cx))
             .child(
                 h_flex()
                     .min_w_64()
@@ -2759,6 +3311,150 @@ impl GitGraph {
                             ),
                     ),
             )
+    }
+
+    /// Renders the secondary row of three single-line filter inputs
+    /// (author, ref, SHA prefix). Each is a slim, labeled editor that
+    /// triggers a re-search on Enter via the same `confirm_search` action
+    /// as the main search editor (since each input installs the same
+    /// listener through `on_action`).
+    fn render_filter_inputs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let color = cx.theme().colors();
+        let label_color = Color::Muted;
+
+        let labeled = |label: &'static str, editor: Entity<Editor>| {
+            h_flex()
+                .h_7()
+                .flex_1()
+                .min_w_0()
+                .px_1p5()
+                .gap_1()
+                .border_1()
+                .border_color(color.border_variant)
+                .rounded_md()
+                .bg(color.toolbar_background)
+                .on_action(cx.listener(Self::confirm_search))
+                .child(
+                    Label::new(label)
+                        .color(label_color)
+                        .size(LabelSize::Small),
+                )
+                .child(editor)
+        };
+
+        h_flex()
+            .w_full()
+            .gap_1()
+            .child(labeled("Author", self.search_state.author_editor.clone()))
+            .child(labeled("Ref", self.search_state.ref_editor.clone()))
+            .child(labeled("SHA", self.search_state.sha_editor.clone()))
+            .child({
+                let count = self.ref_filter_selection.len();
+                let label = if count == 0 {
+                    "Filter by ref…".to_string()
+                } else {
+                    format!("Filter by ref ({count} selected)")
+                };
+                IconButton::new("git-graph-ref-filter", IconName::GitBranch)
+                    .shape(ui::IconButtonShape::Square)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text(label))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_ref_filter_picker(window, cx);
+                    }))
+            })
+            .child({
+                let tooltip = if self.current_branch_only {
+                    "Show all branches"
+                } else {
+                    "Show only current branch"
+                };
+                IconButton::new(
+                    "git-graph-branch-scope",
+                    if self.current_branch_only {
+                        IconName::GitBranch
+                    } else {
+                        IconName::GitBranch
+                    },
+                )
+                .shape(ui::IconButtonShape::Square)
+                .icon_size(IconSize::Small)
+                .tooltip(Tooltip::text(tooltip))
+                .toggle_state(self.current_branch_only)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_branch_scope(window, cx);
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// Toggle between current-branch-only and all-refs graph scope.
+    /// Updates `log_source` so the next `fetch_initial_graph_data`
+    /// rebuilds the graph with the chosen scope. An empty repository
+    /// (no HEAD) falls back to `LogSource::All` because `Branch("HEAD")`
+    /// would error against `--ignore-missing`.
+    fn toggle_branch_scope(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.current_branch_only = !self.current_branch_only;
+        self.log_source = if self.current_branch_only {
+            LogSource::Branch("HEAD".into())
+        } else {
+            LogSource::All
+        };
+        self.graph_data.clear();
+        self.search_state.matches.clear();
+        self.search_state.selected_index = None;
+        self.fetch_initial_graph_data(cx);
+        cx.notify();
+    }
+
+    /// Open the ref-filter picker modal. Fetches branches asynchronously
+    /// from the GitStore; when the result arrives, builds the picker and
+    /// stores it on `ref_filter_picker` so the render path can show it as
+    /// a deferred overlay. On dismiss, the final selection is copied
+    /// back into `ref_filter_selection`.
+    fn open_ref_filter_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.get_repository(cx) else {
+            return;
+        };
+        let initial_selection = self.ref_filter_selection.clone();
+        let git_graph = cx.entity().downgrade();
+        // Build the oneshot receiver outside the async block so the
+        // future captured by `await` does not borrow `cx` across the
+        // suspension point.
+        let branches_rx = repo.update(cx, |repo, _cx| repo.branches());
+
+        cx.spawn_in(window, async move |_, cx| {
+            let branches = match branches_rx.await {
+                Ok(Ok(scan)) => scan,
+                _ => return,
+            };
+
+            git_graph
+                .update_in(cx, |this, _window, cx| {
+                    let entries: Vec<RefFilterEntry> = branches
+                        .branches
+                        .into_iter()
+                        .map(|b| RefFilterEntry {
+                            name: b.name().to_string().into(),
+                            is_remote: b.is_remote(),
+                        })
+                        .collect();
+
+                    let picker = cx.new(|cx| {
+                        RefFilterPicker::new(entries, initial_selection, _window, cx)
+                    });
+                    cx.subscribe(&picker, |this, picker, _: &DismissEvent, cx| {
+                        this.ref_filter_selection =
+                            picker.read(cx).final_selection.clone();
+                        this.ref_filter_picker = None;
+                        cx.notify();
+                    })
+                    .detach();
+                    this.ref_filter_picker = Some(picker);
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -3282,6 +3978,9 @@ impl GitGraph {
         let hovered_entry_idx = self.hovered_entry_idx;
         let selected_entry_idx = self.selected_entry_idx;
         let context_menu_entry_idx = self.context_menu.as_ref().map(|menu| menu.entry_idx);
+        // Phase 3 US-011: snapshot for the row-paint closure so the
+        // accent bar follows selection state without re-borrowing `self`.
+        let compare_base_idx = self.compare_base_idx;
         let is_focused = self.focus_handle.is_focused(window);
         let graph_canvas_bounds = self.graph_canvas_bounds.clone();
 
@@ -3306,6 +4005,12 @@ impl GitGraph {
                         let is_selected = selected_entry_idx == Some(absolute_row_idx);
                         let is_context_menu_target =
                             context_menu_entry_idx == Some(absolute_row_idx);
+                        // Phase 3 US-011: compare-base rows get a thin
+                        // accent bar on the leading edge. Distinct from
+                        // the selected/hover fills so the user can
+                        // always see where the base anchor sits, even
+                        // when the row is also selected.
+                        let is_compare_base = compare_base_idx == Some(absolute_row_idx);
 
                         if is_hovered || is_selected || is_context_menu_target {
                             let row_y = bounds.origin.y + visible_row_idx as f32 * row_height
@@ -3325,6 +4030,22 @@ impl GitGraph {
                                 hover_bg
                             };
                             window.paint_quad(gpui::fill(row_bounds, bg_color));
+                        }
+
+                        if is_compare_base {
+                            let row_y = bounds.origin.y + visible_row_idx as f32 * row_height
+                                - vertical_scroll_offset;
+                            let bar_bounds = Bounds::new(
+                                point(bounds.origin.x, row_y),
+                                gpui::Size {
+                                    width: px(3.),
+                                    height: row_height,
+                                },
+                            );
+                            // Use the focused-row accent so the bar
+                            // reads as a deliberate UI marker rather
+                            // than a graph lane color.
+                            window.paint_quad(gpui::fill(bar_bounds, selected_bg));
                         }
                     }
 
@@ -3562,6 +4283,22 @@ impl GitGraph {
     ) {
         // Right-clicks open the context menu, not the details panel.
         if event.is_right_click() {
+            return;
+        }
+
+        // Phase 3 US-011: Ctrl/Cmd+click toggles a "compare base" row.
+        // The base is the second anchor of a 2-commit diff — pressing
+        // it (or invoking the Compare action from the context menu) then
+        // opens a base..head diff tab. Re-clicking the same row clears
+        // the base. Pattern mirrors project_panel.rs:5783 which uses
+        // `event.modifiers().secondary()` for the same Cmd/Ctrl gesture.
+        if event.modifiers().secondary() && entry_idx < self.graph_data.commits.len() {
+            self.compare_base_idx = if self.compare_base_idx == Some(entry_idx) {
+                None
+            } else {
+                Some(entry_idx)
+            };
+            cx.notify();
             return;
         }
 
@@ -4001,6 +4738,12 @@ impl Render for GitGraph {
                 this.open_selected_commit_view(window, cx);
             }))
             .on_action(cx.listener(Self::copy_selected_commit_sha))
+            .on_action(cx.listener(Self::copy_selected_commit_short_sha))
+            .on_action(cx.listener(Self::copy_selected_commit_subject))
+            // Phase 3 US-011: keyboard-bound "Compare with Selected".
+            .on_action(cx.listener(Self::compare_with_selected))
+            // Phase 3 US-012: keyboard-bound "Open Commit Diff".
+            .on_action(cx.listener(Self::open_selected_commit_diff))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
@@ -4045,6 +4788,29 @@ impl Render for GitGraph {
                         .child(context_menu.menu.clone()),
                 )
                 .with_priority(1)
+            }))
+            .children(self.ref_filter_picker.as_ref().map(|picker| {
+                // Render the picker as a centered overlay with a backdrop.
+                // We don't route through the workspace's modal_layer because
+                // we want to keep a direct handle on the entity so we can
+                // subscribe to its DismissEvent and capture the final
+                // selection (see open_ref_filter_picker).
+                deferred(
+                    div()
+                        .size_full()
+                        .occlude()
+                        .bg(Color::Selected.color(cx).opacity(0.4))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .child(picker.clone()),
+                        ),
+                )
+                .with_priority(2)
             }))
             .on_action(cx.listener(|_, _: &buffer_search::Deploy, window, cx| {
                 window.dispatch_action(Box::new(FocusSearch), cx);
@@ -6900,5 +7666,123 @@ mod tests {
             Some("v1.0".into())
         );
         assert_eq!(GitGraph::ref_name_from_decoration("HEAD"), None);
+    }
+
+    #[test]
+    fn test_search_state_build_args_empty_inputs() {
+        // All four fields empty: only query is Some(""), filters are None.
+        let args = SearchState::build_args(
+            "".into(),
+            false,
+            "".into(),
+            "".into(),
+            "".into(),
+        );
+        assert_eq!(args.query.as_str(), "");
+        assert!(!args.case_sensitive);
+        assert!(args.author_contains.is_none());
+        assert!(args.ref_contains.is_none());
+        assert!(args.sha_prefix.is_none());
+        assert!(!args.has_any_filter());
+    }
+
+    #[test]
+    fn test_search_state_build_args_query_only() {
+        // Backward-compatible path: only the query is set.
+        let args = SearchState::build_args(
+            "fix parser".into(),
+            true,
+            "".into(),
+            "".into(),
+            "".into(),
+        );
+        assert_eq!(args.query.as_str(), "fix parser");
+        assert!(args.case_sensitive);
+        assert!(args.author_contains.is_none());
+        assert!(args.ref_contains.is_none());
+        assert!(args.sha_prefix.is_none());
+        assert!(!args.has_any_filter());
+    }
+
+    #[test]
+    fn test_search_state_build_args_each_filter_independently() {
+        // Each filter field is independently routed and never collapses
+        // into query or the other filter slots.
+        let args = SearchState::build_args(
+            "".into(),
+            false,
+            "alice".into(),
+            "main".into(),
+            "489c".into(),
+        );
+        assert_eq!(args.author_contains.as_deref(), Some("alice"));
+        assert_eq!(args.ref_contains.as_deref(), Some("main"));
+        assert_eq!(args.sha_prefix.as_deref(), Some("489c"));
+        assert!(args.has_any_filter());
+    }
+
+    #[test]
+    fn test_search_state_build_args_combined_filters() {
+        // Filters AND-combine with query: every field is preserved.
+        let args = SearchState::build_args(
+            "lint".into(),
+            true,
+            "bob".into(),
+            "feature".into(),
+            "abc".into(),
+        );
+        assert_eq!(args.query.as_str(), "lint");
+        assert!(args.case_sensitive);
+        assert_eq!(args.author_contains.as_deref(), Some("bob"));
+        assert_eq!(args.ref_contains.as_deref(), Some("feature"));
+        assert_eq!(args.sha_prefix.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn test_toggle_ref_filter_selection() {
+        let mut selection: HashSet<SharedString> = HashSet::default();
+        // Add via toggle.
+        toggle_ref_filter_selection(&mut selection, "main".into());
+        assert!(selection.contains("main"));
+        // Toggle again removes.
+        toggle_ref_filter_selection(&mut selection, "main".into());
+        assert!(!selection.contains("main"));
+        // Multi-add.
+        toggle_ref_filter_selection(&mut selection, "develop".into());
+        toggle_ref_filter_selection(&mut selection, "feature/x".into());
+        assert_eq!(selection.len(), 2);
+        // Removing one preserves the other.
+        toggle_ref_filter_selection(&mut selection, "develop".into());
+        assert!(selection.contains("feature/x"));
+        assert!(!selection.contains("develop"));
+    }
+
+    #[test]
+    fn test_categorize_refs_empty() {
+        let buckets = GitGraph::categorize_refs(&[]);
+        assert!(buckets.local.is_empty());
+        assert!(buckets.remotes.is_empty());
+        assert!(buckets.tags.is_empty());
+    }
+
+    #[test]
+    fn test_categorize_refs_groups_correctly() {
+        // Mixed input: local, remote (short form), remote (fully qualified),
+        // and a tag.
+        let input: Vec<SharedString> = vec![
+            "main".into(),
+            "develop".into(),
+            "origin/main".into(),
+            "refs/remotes/origin/feature".into(),
+            "tag: v1.0".into(),
+            "tag: ".into(), // empty tag name → should be ignored/skipped
+        ];
+        let buckets = GitGraph::categorize_refs(&input);
+        assert_eq!(buckets.local, vec!["main".into(), "develop".into()]);
+        assert_eq!(
+            buckets.remotes,
+            vec!["origin/main".into(), "refs/remotes/origin/feature".into()]
+        );
+        assert_eq!(buckets.tags, vec!["v1.0".into()]);
     }
 }

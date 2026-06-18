@@ -85,6 +85,11 @@ pub struct CommitView {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     remote: Option<GitRemote>,
+    /// Phase 3 US-012: when true, the tab is labeled "Diff: <short_sha>"
+    /// instead of "<short_sha> — <subject>". Otherwise the regular commit
+    /// view label is used. The diff content itself is identical — only the
+    /// tab title and tooltip differ.
+    diff_only: bool,
 }
 
 struct GitBlob {
@@ -162,12 +167,76 @@ impl CommitView {
         workspace: WeakEntity<Workspace>,
         stash: Option<usize>,
         file_filter: Option<RepoPath>,
+        diff_base: Option<String>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let commit_diff = repo
-            .update(cx, |repo, _| repo.load_commit_diff(commit_sha.clone()))
-            .ok();
+        // Phase 3 US-012: defer to open_internal with diff_only=false so
+        // the regular full-commit view keeps its existing tab title.
+        Self::open_internal(
+            commit_sha,
+            repo,
+            workspace,
+            stash,
+            file_filter,
+            diff_base,
+            false,
+            window,
+            cx,
+        );
+    }
+
+    /// Phase 3 US-012: open the same diff view as `open`, but with a
+    /// "Diff: <short_sha>" tab title. The body is identical to the regular
+    /// commit view — only the tab/tooltip labels differ, controlled by
+    /// `CommitView::diff_only`.
+    pub fn open_diff(
+        commit_sha: String,
+        repo: WeakEntity<Repository>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        Self::open_internal(
+            commit_sha,
+            repo,
+            workspace,
+            None,
+            None,
+            None,
+            true,
+            window,
+            cx,
+        );
+    }
+
+    /// Shared entry point for `open` and `open_diff`. `diff_only` is the
+    /// only behavior switch — the diff itself comes from either
+    /// `load_commit_range` (when `diff_base` is Some) or `load_commit_diff`.
+    fn open_internal(
+        commit_sha: String,
+        repo: WeakEntity<Repository>,
+        workspace: WeakEntity<Workspace>,
+        stash: Option<usize>,
+        file_filter: Option<RepoPath>,
+        diff_base: Option<String>,
+        diff_only: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Phase 3 US-011: when a `diff_base` is provided, fetch the diff
+        // between `diff_base` and `commit_sha` (range diff) instead of the
+        // single-commit diff. `load_commit_range` runs `git diff
+        // base..head` and reuses the `cat-file` batch infrastructure from
+        // `load_commit`.
+        let commit_diff = match diff_base.clone() {
+            Some(base) => repo
+                .update(cx, |repo, _| repo.load_commit_range(base, commit_sha.clone()))
+                .ok(),
+            None => repo
+                .update(cx, |repo, _| repo.load_commit_diff(commit_sha.clone()))
+                .ok(),
+        };
         let commit_details = repo
             .update(cx, |repo, _| repo.show(commit_sha.clone()))
             .ok();
@@ -201,6 +270,7 @@ impl CommitView {
                                 workspace_entity,
                                 workspace_handle,
                                 stash,
+                                diff_only,
                                 window,
                                 cx,
                             )
@@ -247,6 +317,10 @@ impl CommitView {
         workspace_entity: Entity<Workspace>,
         workspace: WeakEntity<Workspace>,
         stash: Option<usize>,
+        // Phase 3 US-012: see CommitView::diff_only. `false` for the
+        // regular full-commit view; `true` for the diff-only entry
+        // surfaced by the Git Graph "Open Commit Diff" action.
+        diff_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -482,6 +556,7 @@ impl CommitView {
             project,
             workspace,
             remote,
+            diff_only,
         }
     }
 
@@ -1045,6 +1120,12 @@ impl Item for CommitView {
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         let short_sha = self.commit.sha.get(0..7).unwrap_or(&*self.commit.sha);
+        if self.diff_only {
+            // Phase 3 US-012: "Open Commit Diff" surfaces a tab whose
+            // label is the short SHA alone, prefixed "Diff:" so the
+            // tab distinguishes itself from the full commit view.
+            return format!("Diff: {short_sha}").into();
+        }
         let subject = truncate_and_trailoff(self.commit.message.split('\n').next().unwrap(), 20);
         format!("{short_sha} — {subject}").into()
     }
@@ -1227,6 +1308,7 @@ impl Item for CommitView {
                 project: self.project.clone(),
                 workspace: self.workspace.clone(),
                 remote: self.remote.clone(),
+                diff_only: self.diff_only,
             }
         })))
     }
