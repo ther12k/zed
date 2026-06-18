@@ -1538,7 +1538,20 @@ fn to_row_center(
     bounds.origin.y + to_row as f32 * row_height + row_height / 2.0 - scroll_offset
 }
 
-fn draw_commit_circle(center_x: Pixels, center_y: Pixels, color: Hsla, window: &mut Window) {
+/// Phase 4 US-018: a merge commit is any commit with more than one parent.
+/// Used by `render_table_rows` to apply italic + dimmed subject styling and
+/// by `draw_commit_circle` to add the half-disc node cap.
+fn is_merge_commit(data: &InitialGraphCommitData) -> bool {
+    data.parents.len() > 1
+}
+
+fn draw_commit_circle(
+    center_x: Pixels,
+    center_y: Pixels,
+    color: Hsla,
+    is_merge: bool,
+    window: &mut Window,
+) {
     let radius = COMMIT_CIRCLE_RADIUS;
 
     let mut builder = PathBuilder::fill();
@@ -1565,6 +1578,34 @@ fn draw_commit_circle(center_x: Pixels, center_y: Pixels, color: Hsla, window: &
 
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
+    }
+
+    // Phase 4 US-018: merge commits get a small "cap" above the circle so
+    // they read as a distinct node type. GitLens renders this as a filled
+    // disc with the same color as the merging lane.
+    if is_merge {
+        let cap_radius = radius * 0.6;
+        let cap_center_y = center_y - radius - cap_radius * 0.7;
+        let mut cap_builder = PathBuilder::fill();
+        cap_builder.move_to(point(center_x + cap_radius, cap_center_y));
+        cap_builder.arc_to(
+            point(cap_radius, cap_radius),
+            px(0.),
+            false,
+            true,
+            point(center_x - cap_radius, cap_center_y),
+        );
+        cap_builder.arc_to(
+            point(cap_radius, cap_radius),
+            px(0.),
+            false,
+            true,
+            point(center_x + cap_radius, cap_center_y),
+        );
+        cap_builder.close();
+        if let Ok(path) = cap_builder.build() {
+            window.paint_path(path, color);
+        }
     }
 }
 
@@ -2151,6 +2192,11 @@ impl GitGraph {
 
                 let is_selected = self.selected_entry_idx == Some(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
+                // Phase 4 US-018: merge commits (parents.len() > 1) get an
+                // italic + dimmed subject to mirror GitLens's merge-commit
+                // styling. The dim is already implied by Color::Muted on the
+                // unselected path; we add the italic here.
+                let is_merge = is_merge_commit(&commit.data);
 
                 let subject_label = if is_matched {
                     let query = match &self.search_state.state {
@@ -2184,11 +2230,13 @@ impl GitGraph {
                         .unwrap_or_default();
                     HighlightedLabel::from_ranges(subject, highlight_ranges)
                         .when(!is_selected, |c| c.color(Color::Muted))
+                        .when(is_merge, |c| c.italic())
                         .truncate()
                         .into_any_element()
                 } else {
                     Label::new(subject)
                         .when(!is_selected, |c| c.color(Color::Muted))
+                        .when(is_merge, |c| c.italic())
                         .truncate()
                         .into_any_element()
                 };
@@ -4319,7 +4367,11 @@ impl GitGraph {
 
                         let commit_x = lane_center_x(bounds, row.lane as f32);
 
-                        draw_commit_circle(commit_x, row_y_center, row_color, window);
+                        // Phase 4 US-018: merge commits (parents.len() > 1)
+                        // get a half-disc cap on the node + italic/dim
+                        // subject in the table row.
+                        let is_merge = is_merge_commit(&row.data);
+                        draw_commit_circle(commit_x, row_y_center, row_color, is_merge, window);
                     }
 
                     for line in commit_lines {
@@ -6126,6 +6178,50 @@ mod tests {
         if let Err(error) = verify_all_invariants(&graph_data, &commits) {
             panic!("Graph invariant violation for merge commits:\n{}", error);
         }
+    }
+
+    /// Phase 4 US-018: a merge commit is any commit with more than one
+    /// parent. This is the predicate the row renderer uses to apply
+    /// italic + dimmed styling and the half-disc node cap.
+    #[test]
+    fn test_is_merge_commit_detection() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let oid = Oid::random(&mut rng);
+        let parent_a = Oid::random(&mut rng);
+        let parent_b = Oid::random(&mut rng);
+
+        // Single parent → not a merge.
+        let linear = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![parent_a],
+            ref_names: vec![],
+        };
+        assert!(!is_merge_commit(&linear));
+
+        // Zero parents (root commit) → not a merge.
+        let root = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![],
+            ref_names: vec![],
+        };
+        assert!(!is_merge_commit(&root));
+
+        // Two parents → merge.
+        let merge = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![parent_a, parent_b],
+            ref_names: vec![],
+        };
+        assert!(is_merge_commit(&merge));
+
+        // Octopus merge (3 parents) is also a merge.
+        let parent_c = Oid::random(&mut rng);
+        let octopus = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![parent_a, parent_b, parent_c],
+            ref_names: vec![],
+        };
+        assert!(is_merge_commit(&octopus));
     }
 
     #[test]
