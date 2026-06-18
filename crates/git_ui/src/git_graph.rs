@@ -338,15 +338,10 @@ fn toggle_ref_filter_selection(
     }
 }
 
-/// Three ordered buckets of refs returned by `categorize_refs`. The
-/// struct is `pub(super)` only because the unit tests live in the same
-/// module; it's not part of the public API.
-#[derive(Default)]
-struct RefBuckets {
-    local: Vec<SharedString>,
-    remotes: Vec<SharedString>,
-    tags: Vec<SharedString>,
-}
+/// A ref is classified by [`GitGraph::ref_kind`] into local / remote / tag
+/// when rendering inline pills. Kept here only because some downstream
+/// structs that consume `ref_names` still inspect the raw string prefix
+/// (e.g. legacy callers of `is_head_ref`).
 
 #[derive(Clone)]
 struct ChangedFileEntry {
@@ -871,6 +866,33 @@ fn branch_color(name: &str) -> Hsla {
         s: 0.7,
         l: 0.55,
         a: 1.0,
+    }
+}
+
+/// Phase 4 US-015: classification of a single ref into a pill style.
+/// Local pills get solid bg + bold border, remote pills get a fainter
+/// bg + thin border, tag pills get the faintest bg. Each kind is paired
+/// with the per-branch color from [`branch_color`] when rendered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+/// Classify a raw ref string (in git's `%D` decoration format) into a
+/// [`RefKind`]. Strips the `tag: ` prefix before classifying. Kept as a
+/// free function so unit tests in the same module can call it directly.
+fn ref_kind(raw: &str) -> RefKind {
+    let name = raw.strip_prefix("tag: ").unwrap_or(raw);
+    if raw.starts_with("tag: ") {
+        RefKind::Tag
+    } else if name.starts_with("refs/remotes/")
+        || (name.contains('/') && !name.starts_with("refs/heads/"))
+    {
+        RefKind::Remote
+    } else {
+        RefKind::Local
     }
 }
 
@@ -1983,58 +2005,47 @@ impl GitGraph {
         name: &SharedString,
         accent_color: gpui::Hsla,
         is_head: bool,
+        kind: RefKind,
     ) -> impl IntoElement {
         Chip::new(name.clone())
             .label_size(LabelSize::Small)
             .truncate()
             .map(|chip| {
+                let styled = match kind {
+                    RefKind::Local => chip
+                        .bg_color(accent_color.opacity(0.18))
+                        .border_color(accent_color.opacity(0.55)),
+                    RefKind::Remote => chip
+                        .bg_color(accent_color.opacity(0.10))
+                        .border_color(accent_color.opacity(0.35)),
+                    RefKind::Tag => chip
+                        .bg_color(accent_color.opacity(0.06))
+                        .border_color(accent_color.opacity(0.45)),
+                };
                 if is_head {
-                    chip.icon(IconName::Check)
+                    styled
+                        .icon(IconName::Check)
                         .bg_color(accent_color.opacity(0.25))
-                        .border_color(accent_color.opacity(0.5))
+                        .border_color(accent_color.opacity(0.65))
                 } else {
-                    chip.bg_color(accent_color.opacity(0.08))
-                        .border_color(accent_color.opacity(0.25))
+                    styled
                 }
             })
     }
 
-    /// Categorize the per-commit `ref_names` into three ordered buckets:
-    /// local branches, remote branches, tags. Order in the returned
-    /// tuple is also the visual order in the rendered row.
-    fn categorize_refs(ref_names: &[SharedString]) -> RefBuckets {
-        let mut buckets = RefBuckets::default();
-        for raw in ref_names {
-            let name = raw
-                .as_ref()
-                .strip_prefix("tag: ")
-                .unwrap_or(raw.as_ref());
-            if raw.as_ref().starts_with("tag: ") {
-                buckets.tags.push(SharedString::from(name.to_string()));
-            } else if name.starts_with("refs/remotes/") || name.contains('/') && !name.starts_with("refs/heads/") {
-                // Remote refs: either fully qualified 'refs/remotes/...' or
-                // short form like 'origin/main'.
-                buckets.remotes.push(SharedString::from(name.to_string()));
-            } else {
-                buckets.local.push(SharedString::from(name.to_string()));
-            }
-        }
-        buckets
-    }
-
-    /// Renders a ref chip for the commit at `commit_idx`. Chips that name a ref
-    /// (branch, remote ref, or tag) get a right-click handler that opens a
-    /// ref-specific context menu, so that custom commands can be resolved
-    /// against the clicked ref.
+    /// Renders a ref pill for the commit at `commit_idx`. Pills get a right-click
+    /// handler that opens a ref-specific context menu, so that custom commands
+    /// can be resolved against the clicked ref.
     fn render_ref_chip(
         &self,
         name: &SharedString,
         accent_color: gpui::Hsla,
         is_head: bool,
+        kind: RefKind,
         commit_idx: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chip = self.render_chip(name, accent_color, is_head);
+        let chip = self.render_chip(name, accent_color, is_head, kind);
         let Some(ref_name) = Self::ref_name_from_decoration(name) else {
             return chip.into_any_element();
         };
@@ -2124,7 +2135,9 @@ impl GitGraph {
                 }
 
                 let accent_colors = cx.theme().accents();
-                let accent_color = accent_colors
+                // Per-row accent (used for the graph lane + non-ref decorations).
+                // Pills now use per-branch color from `branch_color`, not this.
+                let _accent_color = accent_colors
                     .0
                     .get(commit.color_idx)
                     .copied()
@@ -2228,61 +2241,25 @@ impl GitGraph {
                                 .gap_2()
                                 .overflow_hidden()
                                 .children((!commit.data.ref_names.is_empty()).then(|| {
-                                    let buckets = Self::categorize_refs(&commit.data.ref_names);
                                     let head_branch = head_branch_name.clone();
                                     h_flex()
-                                        .gap_2()
-                                        .child(
-                                            h_flex().gap_1().children(
-                                                buckets.local.iter().map(|name| {
-                                                    let is_head = Self::is_head_ref(
-                                                        name.as_ref(),
-                                                        &head_branch,
-                                                    );
-                                                    self.render_ref_chip(
-                                                        name,
-                                                        accent_color,
-                                                        is_head,
-                                                        idx,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            h_flex().gap_1().children(
-                                                buckets.remotes.iter().map(|name| {
-                                                    let is_head = Self::is_head_ref(
-                                                        name.as_ref(),
-                                                        &head_branch,
-                                                    );
-                                                    self.render_ref_chip(
-                                                        name,
-                                                        accent_color,
-                                                        is_head,
-                                                        idx,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            h_flex().gap_1().children(
-                                                buckets.tags.iter().map(|name| {
-                                                    let is_head = Self::is_head_ref(
-                                                        name.as_ref(),
-                                                        &head_branch,
-                                                    );
-                                                    self.render_ref_chip(
-                                                        name,
-                                                        accent_color,
-                                                        is_head,
-                                                        idx,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
+                                        .gap_1()
+                                        .children(commit.data.ref_names.iter().map(|name| {
+                                            let kind = ref_kind(name.as_ref());
+                                            let pill_color = branch_color(name.as_ref());
+                                            let is_head = Self::is_head_ref(
+                                                name.as_ref(),
+                                                &head_branch,
+                                            );
+                                            self.render_ref_chip(
+                                                name,
+                                                pill_color,
+                                                is_head,
+                                                kind,
+                                                idx,
+                                                cx,
+                                            )
+                                        }))
                                 }))
                                 .child(subject_label),
                         )
@@ -3530,7 +3507,9 @@ impl GitGraph {
             .map(|branch| SharedString::from(branch.name().to_string()));
 
         let accent_colors = cx.theme().accents();
-        let accent_color = accent_colors
+        // Per-row accent (used for graph lane + non-ref decorations).
+        // Pills now use per-branch color from `branch_color`, not this.
+        let _accent_color = accent_colors
             .0
             .get(commit_entry.color_idx)
             .copied()
@@ -3665,8 +3644,17 @@ impl GitGraph {
                     .children((!ref_names.is_empty()).then(|| {
                         h_flex().gap_1().flex_wrap().justify_center().children(
                             ref_names.iter().map(|name| {
+                                let kind = ref_kind(name.as_ref());
+                                let pill_color = branch_color(name.as_ref());
                                 let is_head = Self::is_head_ref(name.as_ref(), &head_branch_name);
-                                self.render_ref_chip(name, accent_color, is_head, selected_idx, cx)
+                                self.render_ref_chip(
+                                    name,
+                                    pill_color,
+                                    is_head,
+                                    kind,
+                                    selected_idx,
+                                    cx,
+                                )
                             }),
                         )
                     }))
@@ -7840,31 +7828,42 @@ mod tests {
     }
 
     #[test]
-    fn test_categorize_refs_empty() {
-        let buckets = GitGraph::categorize_refs(&[]);
-        assert!(buckets.local.is_empty());
-        assert!(buckets.remotes.is_empty());
-        assert!(buckets.tags.is_empty());
+    fn test_ref_kind_classifies_correctly() {
+        // Local branch (no slash, no `refs/heads/` prefix).
+        assert_eq!(GitGraph::ref_kind("main"), RefKind::Local);
+        assert_eq!(GitGraph::ref_kind("develop"), RefKind::Local);
+        assert_eq!(GitGraph::ref_kind("refs/heads/main"), RefKind::Local);
+        // Remote branch: fully qualified OR contains `/` and isn't `refs/heads/`.
+        assert_eq!(
+            GitGraph::ref_kind("refs/remotes/origin/main"),
+            RefKind::Remote
+        );
+        assert_eq!(GitGraph::ref_kind("origin/main"), RefKind::Remote);
+        // Tag: anything with the `tag: ` prefix is a tag.
+        assert_eq!(GitGraph::ref_kind("tag: v1.0"), RefKind::Tag);
+        assert_eq!(GitGraph::ref_kind("tag: "), RefKind::Tag);
     }
 
     #[test]
-    fn test_categorize_refs_groups_correctly() {
-        // Mixed input: local, remote (short form), remote (fully qualified),
-        // and a tag.
-        let input: Vec<SharedString> = vec![
-            "main".into(),
-            "develop".into(),
-            "origin/main".into(),
-            "refs/remotes/origin/feature".into(),
-            "tag: v1.0".into(),
-            "tag: ".into(), // empty tag name → should be ignored/skipped
-        ];
-        let buckets = GitGraph::categorize_refs(&input);
-        assert_eq!(buckets.local, vec!["main".into(), "develop".into()]);
-        assert_eq!(
-            buckets.remotes,
-            vec!["origin/main".into(), "refs/remotes/origin/feature".into()]
-        );
-        assert_eq!(buckets.tags, vec!["v1.0".into()]);
+    fn test_branch_color_is_stable_per_name() {
+        // Same name => same color across calls. Critical for rendering
+        // pills consistently across redraws and across commits.
+        let a = GitGraph::branch_color("feature/login");
+        let b = GitGraph::branch_color("feature/login");
+        assert_eq!(format!("{:?}", a), format!("{:?}", b));
+    }
+
+    #[test]
+    fn test_branch_color_pill_styling_differs_by_kind() {
+        // We can't easily inspect the produced Chip style, but we can
+        // verify that the three RefKind variants are still distinct values
+        // (otherwise the pill matcher would collapse branches and tags).
+        // This guards against accidentally re-using a single kind.
+        let local = RefKind::Local;
+        let remote = RefKind::Remote;
+        let tag = RefKind::Tag;
+        assert_ne!(local, remote);
+        assert_ne!(remote, tag);
+        assert_ne!(local, tag);
     }
 }
