@@ -363,6 +363,44 @@ When viewing files with changes, Zed displays diff hunks that can be expanded or
 
 > **Tip:** The `Escape` key is the quickest way to collapse all expanded diff hunks and return to an overview of your changes.
 
+## Git Graph
+
+Zed's Git Graph tab visualises a repository's commit history as a directed graph with lane-routed branches, a per-commit changed-files panel, and a context menu for safe, read-only commit operations. Open it from the project panel or via the file history view.
+
+### Context Menu Actions
+
+Right-click any commit row to access the following actions:
+
+- **View Commit**: Opens the full commit view — diff, message, metadata — in a new tab.
+- **Open Commit Diff**: Opens the same diff body in a new tab titled `Diff: <short_sha>`, so you can keep a focused diff view alongside other tabs without the full commit chrome.
+- **Copy SHA**: Copies the full commit SHA to the clipboard.
+- **Copy Short SHA**: Copies the abbreviated (typically 7-character) SHA to the clipboard.
+- **Copy Subject**: Copies the first line of the commit message.
+- **Copy Ref Name** (when a ref is hovered): Copies the ref name shown in the header.
+- **Copy Tag** (when a tag is hovered): Copies a single tag, or shows a submenu when the commit has multiple tags.
+
+All copy actions are read-only and never modify the repository or working tree.
+
+### Comparing Two Commits
+
+To diff a pair of commits:
+
+1. Hold `Ctrl` (Linux/Windows) or `Cmd` (macOS) and click a commit row. A thin accent bar marks the row as the **compare base**.
+2. Right-click a different row and select **Compare with Selected** (or run the {#action git_graph::CompareWithSelected} action on a selected row). The diff tab opens between the base and the second commit, fetched via `git diff base..head`.
+3. Press `Escape` to clear the base, or `Ctrl`/`Cmd`-click the same row again to unset it.
+
+The context menu shows a disabled helper entry — _"Select a compare base with Ctrl/Cmd+click"_ — when no compare base is currently set.
+
+### Search and Filters
+
+The graph toolbar exposes a search field plus three additional filters:
+
+- **Author contains**: case-insensitive substring match on author name/email.
+- **Ref contains**: case-insensitive substring match on any local, remote, or tag ref pointing at a commit.
+- **SHA prefix**: case-insensitive prefix match on the commit hash.
+
+Filters combine with `AND` semantics. A **ref filter** picker (toolbar button) lets you scope the graph to specific branches, and an **All branches / current branch** toggle switches the underlying `LogSource` between `All` and `HEAD`.
+
 ## Action Reference
 
 | Action                                    | Keybinding                            |
