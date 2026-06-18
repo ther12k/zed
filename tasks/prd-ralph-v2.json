@@ -82,8 +82,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 18,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Iteration 4 (2026-06-18): is_merge_commit(&InitialGraphCommitData) helper added at top of crates/git_ui/src/git_graph.rs — predicate is parents.len() > 1. render_table_rows applies Label::italic / HighlightedLabel::italic + keeps the existing Color::Muted on the subject when is_merge is true (italic is the new visual; dim was already there). draw_commit_circle gains an is_merge: bool param and, when true, paints a small filled disc cap above the regular circle in the lane color (cap_radius = COMMIT_CIRCLE_RADIUS * 0.6, placed above the circle). New unit test test_is_merge_commit_detection exercises 0/1/2/3-parent fixtures (root, linear, merge, octopus). cargo check -p git_ui passes (14s, clean). cargo test -p git_ui is blocked by a pre-existing fs crate compile error at crates/fs/src/fake_git_repo.rs:163 (FakeGitRepository missing load_commit_range trait method, untouched since 2025-03). Commit 3d02869c8c."
     },
     {
       "id": "US-019",
