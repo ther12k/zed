@@ -42,7 +42,7 @@
       "notes": "Added render_top_filter_bar() above the search bar. Layout: [Repo: workspace-name] [Branches: <selection>] [x] Show remote branches. Branches button cycles Show All → Current Branch → specific branch on click (DropdownMenu needed &mut App not available in Context<Self>; cycles are a pragmatic interim, per-branch menu is future work). branch_filter_options cache + lazy load_branch_filter_options on first render. Checkbox inlines the toggle (calls cx.notify() directly); toggle_show_remote_branches action handler kept for future keyboard shortcut (#[allow(dead_code)]). cargo check -p git_ui exit 0, 0 warnings, 3.50s incremental.",
       "passes": true,
       "code_commit": "39836ffae6",
-      "json_commit": null
+      "json_commit": "7476377801"
     },
     {
       "id": "US-019",
