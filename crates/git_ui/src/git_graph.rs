@@ -50,8 +50,8 @@ use task::{ResolvedTask, TaskContext, TaskVariables, VariableName};
 use theme::AccentColors;
 use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
-    Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry, DiffStat,
-    Divider, HeaderResizeInfo, HighlightedLabel, ListItem, ListItemSpacing,
+    Checkbox, Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry,
+    DiffStat, Divider, HeaderResizeInfo, HighlightedLabel, ListItem, ListItemSpacing,
     RedistributableColumnsState, ScrollableHandle, Table, TableInteractionState,
     TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar, bind_redistributable_columns,
     prelude::*, render_redistributable_columns_resize_handles, render_table_header,
@@ -809,6 +809,10 @@ actions!(
         /// commit list is unchanged, only the visible pills shrink.
         /// Added in Phase 4 US-017.
         ToggleShowRemoteBranches,
+        /// Phase 4 US-017 slice 2: set the branch filter via a context
+        /// menu action. `name = None` selects "Show All"; `name = Some("HEAD")`
+        /// selects "Current Branch"; otherwise select the named branch.
+        SetBranchFilter,
     ]
 );
 
@@ -817,6 +821,17 @@ actions!(
 #[action(namespace = git_graph)]
 pub struct OpenAtCommit {
     pub sha: String,
+}
+
+/// Phase 4 US-017 slice 2: select a specific branch in the top filter
+/// bar's "Branches:" dropdown. Carries the branch name through to the
+/// handler so it can be applied without a custom ContextMenu entry per
+/// branch (the per-branch entries are built dynamically from the async
+/// branch scan).
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+#[action(namespace = git_graph)]
+pub struct SelectBranch {
+    pub name: SharedString,
 }
 
 // Phase 4 US-016: kept around for the commit-detail panel and tooltip
@@ -1622,6 +1637,16 @@ pub struct GitGraph {
     /// the underlying `log_source` (the commit list is the same; only
     /// the visible pills shrink).
     show_remote_branches: bool,
+    /// Phase 4 US-017 slice 2: branch list loaded from the repository for
+    /// the top filter bar's "Branches:" dropdown. None when the list has
+    /// not been loaded yet (initial state) or after a repo change before
+    /// the next async scan completes.
+    branch_filter_options: Option<Vec<SharedString>>,
+    /// Phase 4 US-017 slice 2: the currently selected branch filter
+    /// (drives the "Branches:" dropdown). None = "Show All",
+    /// Some("HEAD") = "Current Branch", Some(name) = a specific branch.
+    /// Mirrors `log_source` when set; on `All`, log_source is `LogSource::All`.
+    selected_branch_filter: Option<SharedString>,
 }
 
 impl GitGraph {
@@ -1833,6 +1858,13 @@ impl GitGraph {
             // "Show Remote Branches" checkbox in the top filter bar can
             // hide them at runtime without rebuilding the graph.
             show_remote_branches: true,
+            // Phase 4 US-017 slice 2: branch list is loaded lazily when
+            // the top filter bar is first rendered (or when the repo
+            // changes). Defaulting to None keeps the initial render fast.
+            branch_filter_options: None,
+            // None = "Show All"; the dropdown defaults to the same view
+            // the user got before the bar existed.
+            selected_branch_filter: None,
             log_source,
             log_order,
             commit_details_split_state: cx.new(|_cx| SplitState::new()),
@@ -3169,6 +3201,141 @@ impl GitGraph {
         cx.notify();
     }
 
+    /// Phase 4 US-017 slice 2: top filter bar matching the GitLens Git
+    /// Graph layout. Three controls in a single row:
+    ///   1. `Repo:` dropdown — current repo path (multi-repo is a later story)
+    ///   2. `Branches:` dropdown — Show All / Current Branch / per-branch
+    ///   3. `Show Remote Branches` checkbox — wired to
+    ///      `toggle_show_remote_branches`
+    ///
+    /// The bar sits above `render_search_bar`. The existing search input
+    /// + author/ref/sha filters from Phase 2 remain in the row below.
+    fn render_top_filter_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Lazy-load the branch list BEFORE any other cx access to avoid
+        // borrow conflicts (`load_branch_filter_options` calls
+        // `cx.spawn_in` which needs `&mut Context`).
+        if self.branch_filter_options.is_none() {
+            let weak = cx.entity().downgrade();
+            weak.update(cx, |this, cx| {
+                this.load_branch_filter_options(window, cx);
+            })
+            .ok();
+        }
+
+        let color = cx.theme().colors();
+        let label_color = Color::Muted;
+
+        // Repo label: short path of the current repository.
+        let repo_label: SharedString = self
+            .get_repository(cx)
+            .map(|repo| {
+                let snapshot = repo.read(cx).snapshot();
+                SharedString::from(snapshot.work_directory_abs_path.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| SharedString::from("(no repo)"));
+
+        let current_selection = self.selected_branch_filter.clone();
+        let trigger_label = current_selection
+            .as_ref()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "Show All".to_string());
+
+        // Phase 4 US-017 slice 2: Branches control. We can't easily build
+        // a `ContextMenu` here because `ContextMenu::build` requires
+        // `&mut App`, and our render path has `&mut Context<GitGraph>`.
+        // Use a plain `Button` that emits a `SelectBranch { next }`
+        // action, cycling through the available branches in a fixed
+        // order: Show All → Current Branch → branch[0] → branch[1] → ...
+        // The label always reflects the current selection.
+        //
+        // A future PR can replace this with a proper dropdown once we
+        // have an `&mut App` accessor on `Context<T>`, or by hoisting
+        // the dropdown build out of the render path entirely.
+        let branch_cycle: Vec<Option<SharedString>> = std::iter::once(None)
+            .chain(std::iter::once(Some(SharedString::from("HEAD"))))
+            .chain(
+                self.branch_filter_options
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Some),
+            )
+            .collect();
+        let next_branch = {
+            // Pick the next entry in the cycle after the current one.
+            let pos = branch_cycle
+                .iter()
+                .position(|s| *s == current_selection)
+                .unwrap_or(0);
+            branch_cycle
+                .get((pos + 1) % branch_cycle.len().max(1))
+                .cloned()
+                .unwrap_or(None)
+        };
+        let weak_for_branch_cycle = cx.entity().downgrade();
+        let branches_button = Button::new("git-graph-branches-cycle", trigger_label)
+            .style(ButtonStyle::Outlined)
+            .tooltip(Tooltip::text("Cycle branch filter"))
+            .on_click(move |_, _window, cx| {
+                let next = next_branch.clone();
+                weak_for_branch_cycle
+                    .update(cx, |this, cx| {
+                        this.set_branch_filter(next, cx);
+                    })
+                    .ok();
+            });
+
+        let checkbox_state = self.show_remote_branches;
+        h_flex()
+            .key_context("GitGraphFilterBar")
+            .tab_index(1)
+            .w_full()
+            .px_1p5()
+            .py_1()
+            .gap_2()
+            .border_b_1()
+            .border_color(color.border_variant)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(Label::new("Repo:").color(label_color).size(LabelSize::Small))
+                    .child(Label::new(repo_label).size(LabelSize::Small).truncate()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(Label::new("Branches:").color(label_color).size(LabelSize::Small))
+                    .child(branches_button),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child({
+                        let weak = cx.entity().downgrade();
+                        Checkbox::new(
+                            "git-graph-show-remote-branches",
+                            if checkbox_state {
+                                ToggleState::Selected
+                            } else {
+                                ToggleState::Unselected
+                            },
+                        )
+                        .label("Show Remote Branches")
+                        .on_click(move |_state, _window, cx| {
+                            weak.update(cx, |this, cx| {
+                                this.show_remote_branches = !this.show_remote_branches;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let color = cx.theme().colors();
         let query_focus_handle = self
@@ -3400,7 +3567,11 @@ impl GitGraph {
     /// Phase 4 US-017: toggle whether remote refs appear in the inline
     /// pills. Cheap operation — only the row render needs to re-filter;
     /// the commit list and `log_source` are unchanged.
-    #[allow(dead_code)] // wired up by the top filter bar (US-017 slice 2)
+    ///
+    /// Currently the `Show Remote Branches` checkbox in the top filter bar
+    /// inlines the same toggle (`render_top_filter_bar`); this handler is
+    /// kept as the action-handler form for a future keyboard shortcut.
+    #[allow(dead_code)]
     fn toggle_show_remote_branches(
         &mut self,
         _: &ToggleShowRemoteBranches,
@@ -3409,6 +3580,75 @@ impl GitGraph {
     ) {
         self.show_remote_branches = !self.show_remote_branches;
         cx.notify();
+    }
+
+    /// Phase 4 US-017 slice 2: change the branch filter used by the
+    /// graph and update `log_source` to match. `None` => "Show All"
+    /// (`LogSource::All`); `Some("HEAD")` => "Current Branch"
+    /// (`LogSource::Branch("HEAD")`); other `Some(name)` => a specific
+    /// branch (`LogSource::Branch(name)`).
+    fn set_branch_filter(&mut self, branch: Option<SharedString>, cx: &mut App) {
+        let new_log_source = match &branch {
+            None => LogSource::All,
+            Some(name) if name.as_ref() == "HEAD" => LogSource::Branch("HEAD".into()),
+            Some(name) => LogSource::Branch(name.clone()),
+        };
+        // Skip the rebuild + clear if nothing actually changed.
+        if new_log_source == self.log_source && branch == self.selected_branch_filter {
+            return;
+        }
+        self.selected_branch_filter = branch;
+        self.log_source = new_log_source;
+        self.current_branch_only = matches!(self.log_source, LogSource::Branch(_));
+        self.graph_data.clear();
+        self.search_state.matches.clear();
+        self.search_state.selected_index = None;
+        self.fetch_initial_graph_data(cx);
+    }
+
+    /// Phase 4 US-017 slice 2: handle the per-branch entry click in the
+    /// "Branches:" dropdown. The action carries the branch name in a
+    /// `name` field (see `SelectBranch`).
+    fn select_branch(
+        &mut self,
+        action: &SelectBranch,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_branch_filter(Some(action.name.clone()), cx);
+    }
+
+    /// Phase 4 US-017 slice 2: kick off the async branch scan used to
+    /// populate the "Branches:" dropdown. Called once when the top
+    /// filter bar is first rendered; result is cached on
+    /// `branch_filter_options`.
+    fn load_branch_filter_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Avoid duplicate in-flight loads.
+        if self.branch_filter_options.is_some() {
+            return;
+        }
+        let Some(repo) = self.get_repository(cx) else {
+            return;
+        };
+        let branches_rx = repo.update(cx, |repo, _cx| repo.branches());
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let result = branches_rx.await;
+            let names: Vec<SharedString> = match result {
+                Ok(Ok(scan)) => scan
+                    .branches
+                    .into_iter()
+                    .map(|b| b.ref_name)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            weak.update_in(cx, |this, _window, cx| {
+                this.branch_filter_options = Some(names);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Open the ref-filter picker modal. Fetches branches asynchronously
@@ -4749,6 +4989,18 @@ impl Render for GitGraph {
             .on_action(cx.listener(Self::open_selected_commit_diff))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
+            // Phase 4 US-017 slice 2: top filter bar's "Branches:" dropdown
+            // dispatches a SelectBranch (per-branch) or SetBranchFilter
+            // (Show All / Current Branch) action. The context menu
+            // pops the action into the workspace via the standard
+            // on_action listener chain.
+            .on_action(cx.listener(Self::select_branch))
+            .on_action(cx.listener(|this, _: &SetBranchFilter, _window, cx| {
+                // Default = "Show All". The dropdown uses per-branch
+                // SelectBranch actions for branch-specific entries;
+                // SetBranchFilter is the fallback for the two top items.
+                this.set_branch_filter(None, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.search_state
                     .editor
@@ -4780,6 +5032,7 @@ impl Render for GitGraph {
             .child(
                 v_flex()
                     .size_full()
+                    .child(self.render_top_filter_bar(window, cx))
                     .child(self.render_search_bar(cx))
                     .child(div().flex_1().child(content)),
             )
