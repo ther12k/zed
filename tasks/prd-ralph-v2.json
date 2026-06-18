@@ -48,8 +48,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 16,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Table::new(4) -> Table::new(1); render_table_rows returns single content cell (pills + subject). ColumnWidthConfig collapsed to one Fraction(content) column. preview_column_fractions returns [graph, content]. Table header has only Description label. Per-row date/author/sha/formatted_time locals + column_label helper removed. format_timestamp kept under #[allow(dead_code)] for commit-detail panel reuse. cargo check: 1.74s, 0 errors, 0 warnings. NOTE: graph column is still rendered as a separate canvas pane on the left (not a table cell); column_fraction 0.10 of total width gives ~24-30px depending on rem size, which matches the spec. Commit: a1858cd4e7."
     },
     {
       "id": "US-017",
