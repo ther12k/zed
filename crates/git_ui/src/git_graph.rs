@@ -844,6 +844,36 @@ fn accent_colors_count(accents: &AccentColors) -> usize {
     accents.0.len()
 }
 
+/// Phase 4 US-014: stable per-branch color hash.
+///
+/// Hashes the ref name with FNV-1a (32-bit) and maps the result into one
+/// of 6 hue buckets distributed evenly around the color wheel. Saturation
+/// and lightness are clamped to a fixed range so every pill looks visually
+/// consistent — no washed-out or neon outputs. The hash is deterministic:
+/// the same input always returns the same color across runs and rebuilds.
+///
+/// Used by US-015 to color the inline ref pills. Kept free-standing (not a
+/// method on a type) so the test module can call it directly with string
+/// literals.
+fn branch_color(name: &str) -> Hsla {
+    // FNV-1a 32-bit hash. Chosen over std::hash::DefaultHasher because the
+    // latter is not formally guaranteed stable across rustc versions.
+    let mut hash: u32 = 0x811c9dc5;
+    for byte in name.bytes() {
+        hash ^= byte as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    // 6 hue buckets evenly distributed around the color wheel.
+    const HUE_BUCKETS: u32 = 6;
+    let hue = (hash % HUE_BUCKETS) as f32 / HUE_BUCKETS as f32;
+    Hsla {
+        h: hue,
+        s: 0.7,
+        l: 0.55,
+        a: 1.0,
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 struct BranchColor(u8);
 
@@ -7755,6 +7785,58 @@ mod tests {
         toggle_ref_filter_selection(&mut selection, "develop".into());
         assert!(selection.contains("feature/x"));
         assert!(!selection.contains("develop"));
+    }
+
+    // Phase 4 US-014: branch_color stability + distinctness.
+    // Hsla does not implement PartialEq, so compare fields by hand.
+    fn assert_hsla_eq(a: Hsla, b: Hsla) {
+        assert!(
+            (a.h - b.h).abs() < f32::EPSILON
+                && (a.s - b.s).abs() < f32::EPSILON
+                && (a.l - b.l).abs() < f32::EPSILON
+                && (a.a - b.a).abs() < f32::EPSILON,
+            "Hsla mismatch: {a:?} vs {b:?}",
+        );
+    }
+
+    #[test]
+    fn test_branch_color_is_stable() {
+        // Same input -> same output across repeated calls.
+        assert_hsla_eq(branch_color("main"), branch_color("main"));
+        assert_hsla_eq(
+            branch_color("feature/jenis-pengajuan"),
+            branch_color("feature/jenis-pengajuan"),
+        );
+        assert_hsla_eq(branch_color("origin/HEAD"), branch_color("origin/HEAD"));
+    }
+
+    #[test]
+    fn test_branch_color_saturation_and_lightness_clamped() {
+        // The 6 hue buckets all share the same s/l/a, so any branch
+        // should return a value within the documented clamp.
+        for name in ["main", "develop", "prod", "feature/x", "feature/y", "hotfix"] {
+            let c = branch_color(name);
+            assert!((0.6..=0.85).contains(&c.s), "saturation out of range: {}", c.s);
+            assert!((0.45..=0.65).contains(&c.l), "lightness out of range: {}", c.l);
+            assert!((c.a - 1.0).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn test_branch_color_produces_distinct_hues() {
+        // 6 hue buckets, 6 names — collision-free in practice (Pigeonhole
+        // permits a collision, but 6 distinct names is the typical case).
+        let names = ["main", "develop", "prod", "feature/x", "feature/y", "hotfix"];
+        let unique_hues: std::collections::HashSet<u32> = names
+            .iter()
+            .map(|n| (branch_color(n).h * 1000.0) as u32)
+            .collect();
+        assert!(
+            unique_hues.len() >= 3,
+            "expected at least 3 distinct hues from 6 names, got {} ({:?})",
+            unique_hues.len(),
+            unique_hues,
+        );
     }
 
     #[test]
