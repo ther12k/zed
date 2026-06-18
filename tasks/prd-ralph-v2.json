@@ -97,8 +97,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 19,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Iteration 5 (2026-06-18): ROW_VERTICAL_PADDING 4.0 → 2.0 in crates/git_ui/src/git_graph.rs. Subject labels (Label + HighlightedLabel in render_table_rows) chained with .size(LabelSize::XSmall) to match GitLens compact description size. At default body font (line_height ≈19px) row_height lands at ~21px — within the PRD target of 18-22px. Pills from US-015 (LabelSize::Small chips) still fit comfortably without clipping. COMMIT_CIRCLE_RADIUS unchanged (US-018 invariant). test_row_height_matches_uniform_list_item_height still holds (row_height == measured item height by construction). cargo check -p git_ui passes (4.39s). Commit 617632a9f2."
     },
     {
       "id": "US-020",
@@ -113,8 +113,8 @@
         "mdbook not run; manual fence/H2 count validates markdown structure"
       ],
       "priority": 20,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Iteration 5 (2026-06-18): docs/src/git.md gains a new \"### Visual Elements\" subsection under \"## Git Graph\" documenting: single-line row layout (US-016), inline ref pills with per-branch colors (US-015), top filter bar — Repo / Branches / Show Remote Branches (US-017), merge commit styling — italic + dim + half-disc cap (US-018), ~20px row density (US-019). Markdown structure validated: 17 H2 (unchanged), 25 H3 (was 24, +1), 0 new image refs, 14 fences (balanced), frontmatter preserved. mdbook not run per PRD. Commit 1feb9c7c8d."
     }
   ]
 }
