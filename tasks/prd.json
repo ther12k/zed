@@ -191,8 +191,8 @@
         "No external image links added"
       ],
       "priority": 13,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Added H2 'Git Graph' section between 'Diff Hunk Keyboard Shortcuts' and 'Action Reference' in docs/src/git.md, with three H3 subsections: 'Context Menu Actions' (lists View Commit, Open Commit Diff, Copy SHA, Copy Short SHA, Copy Subject, Copy Ref Name, Copy Tag — all read-only), 'Comparing Two Commits' (Ctrl/Cmd+click base, Compare with Selected, Esc to clear, disabled helper entry when no base), and 'Search and Filters' (author/ref/sha filters + ref-filter picker + All/Current branch toggle, recap of Phase 2). Frontmatter unchanged. No external image links. mdbook not available in the sandbox; manually verified even number of fence markers (14) and that the new section uses H2 + three H3 children."
     }
   ]
 }
