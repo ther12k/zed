@@ -814,6 +814,9 @@ pub struct OpenAtCommit {
     pub sha: String,
 }
 
+// Phase 4 US-016: kept around for the commit-detail panel and tooltip
+// (date is no longer shown in the row, but the tooltip still uses it).
+#[allow(dead_code)]
 fn timestamp_format() -> &'static [BorrowedFormatItem<'static>] {
     static FORMAT: OnceLock<Vec<BorrowedFormatItem<'static>>> = OnceLock::new();
     FORMAT.get_or_init(|| {
@@ -822,6 +825,7 @@ fn timestamp_format() -> &'static [BorrowedFormatItem<'static>] {
     })
 }
 
+#[allow(dead_code)]
 fn format_timestamp(timestamp: i64) -> String {
     let Ok(datetime) = OffsetDateTime::from_unix_timestamp(timestamp) else {
         return "Unknown".to_string();
@@ -1657,47 +1661,28 @@ impl GitGraph {
         (LANE_WIDTH * self.graph_data.max_lanes.max(6) as f32) + LEFT_PADDING * 2.0
     }
 
-    fn preview_column_fractions(&self, window: &Window, cx: &App) -> [f32; 5] {
-        // todo(git_graph): We should make a column/table api that allows removing table columns
+    fn preview_column_fractions(&self, window: &Window, cx: &App) -> [f32; 2] {
+        // Phase 4 US-016: two columns total — graph lane (fractions[0]) and
+        // content (pills + subject) (fractions[1]). Date / author / sha are
+        // no longer columns; they were dropped from the row in US-016.
         let fractions = self
             .column_widths
             .read(cx)
             .preview_fractions(window.rem_size());
 
         let is_path_history = matches!(self.log_source, LogSource::Path(_));
-        let graph_fraction = if is_path_history { 0.0 } else { fractions[0] };
-        let offset = if is_path_history { 0 } else { 1 };
-
-        [
-            graph_fraction,
-            fractions[offset],
-            fractions[offset + 1],
-            fractions[offset + 2],
-            fractions[offset + 3],
-        ]
+        if is_path_history {
+            [0.0, fractions[0]]
+        } else {
+            [fractions[0], fractions[1]]
+        }
     }
 
     fn table_column_width_config(&self, window: &Window, cx: &App) -> ColumnWidthConfig {
-        let [_, description, date, author, commit] = self.preview_column_fractions(window, cx);
-        let table_total = description + date + author + commit;
-
-        let widths = if table_total > 0.0 {
-            vec![
-                DefiniteLength::Fraction(description / table_total),
-                DefiniteLength::Fraction(date / table_total),
-                DefiniteLength::Fraction(author / table_total),
-                DefiniteLength::Fraction(commit / table_total),
-            ]
-        } else {
-            vec![
-                DefiniteLength::Fraction(0.25),
-                DefiniteLength::Fraction(0.25),
-                DefiniteLength::Fraction(0.25),
-                DefiniteLength::Fraction(0.25),
-            ]
-        };
-
-        ColumnWidthConfig::explicit(widths)
+        // Phase 4 US-016: single content column (pills + subject). The graph
+        // column is rendered as a separate canvas pane, not a table cell.
+        let [_, content] = self.preview_column_fractions(window, cx);
+        ColumnWidthConfig::explicit(vec![DefiniteLength::Fraction(content)])
     }
 
     fn graph_viewport_width(&self, window: &Window, cx: &App) -> Pixels {
@@ -1765,40 +1750,26 @@ impl GitGraph {
 
         let column_widths = if matches!(log_source, LogSource::Path(_)) {
             cx.new(|_cx| {
+                // Phase 4 US-016: collapsed to a single description column.
+                // Date / author / commit columns are hidden; the row shows
+                // pills + subject on one line, matching GitLens Git Graph.
                 RedistributableColumnsState::new(
-                    4,
-                    vec![
-                        DefiniteLength::Fraction(0.72),
-                        DefiniteLength::Fraction(0.12),
-                        DefiniteLength::Fraction(0.1),
-                        DefiniteLength::Fraction(0.06),
-                    ],
-                    vec![
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                    ],
+                    1,
+                    vec![DefiniteLength::Fraction(1.0)],
+                    vec![TableResizeBehavior::Resizable],
                 )
             })
         } else {
             cx.new(|_cx| {
+                // Phase 4 US-016: graph column on the left (0.10 of total),
+                // then a single content column taking the rest.
                 RedistributableColumnsState::new(
-                    5,
+                    2,
                     vec![
-                        DefiniteLength::Fraction(0.14),
-                        DefiniteLength::Fraction(0.6192),
-                        DefiniteLength::Fraction(0.1032),
-                        DefiniteLength::Fraction(0.086),
-                        DefiniteLength::Fraction(0.0516),
+                        DefiniteLength::Fraction(0.10),
+                        DefiniteLength::Fraction(0.90),
                     ],
-                    vec![
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                    ],
+                    vec![TableResizeBehavior::Resizable, TableResizeBehavior::Resizable],
                 )
             })
         };
@@ -2106,12 +2077,7 @@ impl GitGraph {
                 let Some((commit, repository)) =
                     self.graph_data.commits.get(idx).zip(repository.as_ref())
                 else {
-                    return vec![
-                        div().h(row_height).into_any_element(),
-                        div().h(row_height).into_any_element(),
-                        div().h(row_height).into_any_element(),
-                        div().h(row_height).into_any_element(),
-                    ];
+                    return vec![div().h(row_height).into_any_element()];
                 };
 
                 let data = repository.update(cx, |repository, cx| {
@@ -2120,18 +2086,11 @@ impl GitGraph {
                         .clone()
                 });
 
-                let short_sha = commit.data.sha.display_short();
-                let mut formatted_time = String::new();
                 let subject: SharedString;
-                let author_name: SharedString;
-
                 if let CommitDataState::Loaded(ref data) = data {
                     subject = data.subject.clone();
-                    author_name = data.author_name.clone();
-                    formatted_time = format_timestamp(data.commit_timestamp);
                 } else {
                     subject = "Loading…".into();
-                    author_name = "".into();
                 }
 
                 let accent_colors = cx.theme().accents();
@@ -2145,12 +2104,6 @@ impl GitGraph {
 
                 let is_selected = self.selected_entry_idx == Some(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
-                let column_label = |label: SharedString| {
-                    Label::new(label)
-                        .when(!is_selected, |c| c.color(Color::Muted))
-                        .truncate()
-                        .into_any_element()
-                };
 
                 let subject_label = if is_matched {
                     let query = match &self.search_state.state {
@@ -2187,10 +2140,16 @@ impl GitGraph {
                         .truncate()
                         .into_any_element()
                 } else {
-                    column_label(subject)
+                    Label::new(subject)
+                        .when(!is_selected, |c| c.color(Color::Muted))
+                        .truncate()
+                        .into_any_element()
                 };
 
                 vec![
+                    // Phase 4 US-016: single content cell = pills (from
+                    // US-015) + commit message. Date / author / sha columns
+                    // are gone; matching the GitLens Git Graph layout.
                     div()
                         .id(ElementId::NamedInteger("commit-subject".into(), idx as u64))
                         .overflow_hidden()
@@ -2264,9 +2223,6 @@ impl GitGraph {
                                 .child(subject_label),
                         )
                         .into_any_element(),
-                    column_label(formatted_time.into()),
-                    column_label(author_name),
-                    column_label(short_sha.into()),
                 ]
             })
             .collect()
@@ -4520,15 +4476,10 @@ impl Render for GitGraph {
                 Some(self.column_widths.read(cx).widths_to_render()),
                 true,
             );
-            let [
-                graph_fraction,
-                description_fraction,
-                date_fraction,
-                author_fraction,
-                commit_fraction,
-            ] = self.preview_column_fractions(window, cx);
-            let table_fraction =
-                description_fraction + date_fraction + author_fraction + commit_fraction;
+            let [graph_fraction, content_fraction] = self.preview_column_fractions(window, cx);
+            // Phase 4 US-016: the table pane is one column wide (content).
+            // Graph column is rendered as a separate canvas pane on the left.
+            let table_fraction = content_fraction;
             let table_width_config = self.table_column_width_config(window, cx);
 
             h_flex()
@@ -4543,31 +4494,17 @@ impl Render for GitGraph {
                         .child(render_table_header(
                             if !is_path_history {
                                 TableRow::from_vec(
-                                    vec![
-                                        Label::new("Graph")
-                                            .color(Color::Muted)
-                                            .truncate()
-                                            .into_any_element(),
-                                        Label::new("Description")
-                                            .color(Color::Muted)
-                                            .into_any_element(),
-                                        Label::new("Date").color(Color::Muted).into_any_element(),
-                                        Label::new("Author").color(Color::Muted).into_any_element(),
-                                        Label::new("Commit").color(Color::Muted).into_any_element(),
-                                    ],
-                                    5,
+                                    vec![Label::new("Description")
+                                        .color(Color::Muted)
+                                        .into_any_element()],
+                                    1,
                                 )
                             } else {
                                 TableRow::from_vec(
-                                    vec![
-                                        Label::new("Description")
-                                            .color(Color::Muted)
-                                            .into_any_element(),
-                                        Label::new("Date").color(Color::Muted).into_any_element(),
-                                        Label::new("Author").color(Color::Muted).into_any_element(),
-                                        Label::new("Commit").color(Color::Muted).into_any_element(),
-                                    ],
-                                    4,
+                                    vec![Label::new("Description")
+                                        .color(Color::Muted)
+                                        .into_any_element()],
+                                    1,
                                 )
                             },
                             header_context,
@@ -4610,7 +4547,7 @@ impl Render for GitGraph {
                                     }
                                 }));
 
-                            let commits_table = Table::new(4)
+                            let commits_table = Table::new(1)
                                 .interactable(&self.table_interaction_state)
                                 .hide_row_borders()
                                 .hide_row_hover()
