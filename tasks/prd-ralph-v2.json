@@ -53,7 +53,7 @@
     },
     {
       "id": "US-017",
-      "title": "P4-4: Top filter bar (Repo / Branches / Show Remote Branches)",
+      "title": "P5-4: Top filter bar (Repo / Branches / Show Remote Branches)",
       "description": "Add a dedicated filter bar above the graph matching GitLens: 'Repo:' dropdown, 'Branches:' dropdown (Show All / Current Branch / specific branch), 'Show Remote Branches' checkbox. Currently the only filters live in the search toolbar mixed with text inputs. The new bar is a separate row above the graph and above the existing search inputs.",
       "acceptanceCriteria": [
         "New toolbar row above the graph, contains three controls in this order: 'Repo:' dropdown, 'Branches:' dropdown, 'Show Remote Branches' checkbox",
@@ -66,8 +66,8 @@
         "cargo check -p git_ui passes"
       ],
       "priority": 17,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Slice 1 (this commit): added show_remote_branches: bool field on GitGraph (default true), ToggleShowRemoteBranches action, toggle_show_remote_branches handler (#[allow(dead_code)] pending slice 2 wiring), and a visible_refs filter helper. Per-row pill iterator + commit-detail panel now drop RefKind::Remote entries when toggle is off. Two tests cover default-on (keeps all kinds) and toggle-off (drops remotes, keeps local + tag). cargo check: 1.79s, 0 errors, 0 warnings. Slice 2 (separate commit in this story): top filter bar UI with Repo dropdown (single-repo placeholder), Branches dropdown (Show All / Current / per-branch), and Show Remote Branches checkbox wired to toggle_show_remote_branches. Slice 2 also rebinds the existing IconButton-based current_branch_only toggle to the new Branches dropdown so the user has one canonical entry-point. Commit: 2270d19cb7."
     },
     {
       "id": "US-018",
