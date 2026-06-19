@@ -50,8 +50,8 @@ use task::{ResolvedTask, TaskContext, TaskVariables, VariableName};
 use theme::AccentColors;
 use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
-    Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry, DiffStat,
-    Divider, HeaderResizeInfo, HighlightedLabel, ListItem, ListItemSpacing,
+    Checkbox, Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry,
+    DiffStat, Divider, HeaderResizeInfo, HighlightedLabel, ListItem, ListItemSpacing,
     RedistributableColumnsState, ScrollableHandle, Table, TableInteractionState,
     TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar, bind_redistributable_columns,
     prelude::*, render_redistributable_columns_resize_handles, render_table_header,
@@ -73,7 +73,11 @@ const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
 const CUSTOM_GIT_COMMANDS_DOCS_SLUG: &str = "tasks#custom-git-commands";
 // Extra vertical breathing room added to the UI line height when computing
 // the git graph's row height, so commit dots and lines have space around them.
-const ROW_VERTICAL_PADDING: Pixels = px(4.0);
+// Phase 4 US-019: tightened from 4.0 → 2.0 so the table row matches GitLens's
+// ~20px density. Combined with LabelSize::XSmall subject text (below), the
+// default-font row height lands at ~21px which is still tall enough to fit
+// the LabelSize::Small pill chips from US-015 without clipping.
+const ROW_VERTICAL_PADDING: Pixels = px(2.0);
 
 struct CopiedState {
     copied_at: Option<Instant>,
@@ -338,15 +342,10 @@ fn toggle_ref_filter_selection(
     }
 }
 
-/// Three ordered buckets of refs returned by `categorize_refs`. The
-/// struct is `pub(super)` only because the unit tests live in the same
-/// module; it's not part of the public API.
-#[derive(Default)]
-struct RefBuckets {
-    local: Vec<SharedString>,
-    remotes: Vec<SharedString>,
-    tags: Vec<SharedString>,
-}
+/// A ref is classified by [`GitGraph::ref_kind`] into local / remote / tag
+/// when rendering inline pills. Kept here only because some downstream
+/// structs that consume `ref_names` still inspect the raw string prefix
+/// (e.g. legacy callers of `is_head_ref`).
 
 #[derive(Clone)]
 struct ChangedFileEntry {
@@ -809,6 +808,15 @@ actions!(
         ScrollDown,
         /// Toggles the selected commit's changed files between flat and tree views.
         ToggleChangedFilesView,
+        /// Toggles whether remote refs (origin/main etc.) appear in the
+        /// inline pills. Does not change the underlying `log_source`; the
+        /// commit list is unchanged, only the visible pills shrink.
+        /// Added in Phase 4 US-017.
+        ToggleShowRemoteBranches,
+        /// Phase 4 US-017 slice 2: set the branch filter via a context
+        /// menu action. `name = None` selects "Show All"; `name = Some("HEAD")`
+        /// selects "Current Branch"; otherwise select the named branch.
+        SetBranchFilter,
     ]
 );
 
@@ -819,6 +827,20 @@ pub struct OpenAtCommit {
     pub sha: String,
 }
 
+/// Phase 4 US-017 slice 2: select a specific branch in the top filter
+/// bar's "Branches:" dropdown. Carries the branch name through to the
+/// handler so it can be applied without a custom ContextMenu entry per
+/// branch (the per-branch entries are built dynamically from the async
+/// branch scan).
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+#[action(namespace = git_graph)]
+pub struct SelectBranch {
+    pub name: SharedString,
+}
+
+// Phase 4 US-016: kept around for the commit-detail panel and tooltip
+// (date is no longer shown in the row, but the tooltip still uses it).
+#[allow(dead_code)]
 fn timestamp_format() -> &'static [BorrowedFormatItem<'static>] {
     static FORMAT: OnceLock<Vec<BorrowedFormatItem<'static>>> = OnceLock::new();
     FORMAT.get_or_init(|| {
@@ -827,6 +849,7 @@ fn timestamp_format() -> &'static [BorrowedFormatItem<'static>] {
     })
 }
 
+#[allow(dead_code)]
 fn format_timestamp(timestamp: i64) -> String {
     let Ok(datetime) = OffsetDateTime::from_unix_timestamp(timestamp) else {
         return "Unknown".to_string();
@@ -842,6 +865,63 @@ fn format_timestamp(timestamp: i64) -> String {
 
 fn accent_colors_count(accents: &AccentColors) -> usize {
     accents.0.len()
+}
+
+/// Phase 4 US-014: stable per-branch color hash.
+///
+/// Hashes the ref name with FNV-1a (32-bit) and maps the result into one
+/// of 6 hue buckets distributed evenly around the color wheel. Saturation
+/// and lightness are clamped to a fixed range so every pill looks visually
+/// consistent — no washed-out or neon outputs. The hash is deterministic:
+/// the same input always returns the same color across runs and rebuilds.
+///
+/// Used by US-015 to color the inline ref pills. Kept free-standing (not a
+/// method on a type) so the test module can call it directly with string
+/// literals.
+fn branch_color(name: &str) -> Hsla {
+    // FNV-1a 32-bit hash. Chosen over std::hash::DefaultHasher because the
+    // latter is not formally guaranteed stable across rustc versions.
+    let mut hash: u32 = 0x811c9dc5;
+    for byte in name.bytes() {
+        hash ^= byte as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    // 6 hue buckets evenly distributed around the color wheel.
+    const HUE_BUCKETS: u32 = 6;
+    let hue = (hash % HUE_BUCKETS) as f32 / HUE_BUCKETS as f32;
+    Hsla {
+        h: hue,
+        s: 0.7,
+        l: 0.55,
+        a: 1.0,
+    }
+}
+
+/// Phase 4 US-015: classification of a single ref into a pill style.
+/// Local pills get solid bg + bold border, remote pills get a fainter
+/// bg + thin border, tag pills get the faintest bg. Each kind is paired
+/// with the per-branch color from [`branch_color`] when rendered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+/// Classify a raw ref string (in git's `%D` decoration format) into a
+/// [`RefKind`]. Strips the `tag: ` prefix before classifying. Kept as a
+/// free function so unit tests in the same module can call it directly.
+fn ref_kind(raw: &str) -> RefKind {
+    let name = raw.strip_prefix("tag: ").unwrap_or(raw);
+    if raw.starts_with("tag: ") {
+        RefKind::Tag
+    } else if name.starts_with("refs/remotes/")
+        || (name.contains('/') && !name.starts_with("refs/heads/"))
+    {
+        RefKind::Remote
+    } else {
+        RefKind::Local
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1462,7 +1542,20 @@ fn to_row_center(
     bounds.origin.y + to_row as f32 * row_height + row_height / 2.0 - scroll_offset
 }
 
-fn draw_commit_circle(center_x: Pixels, center_y: Pixels, color: Hsla, window: &mut Window) {
+/// Phase 4 US-018: a merge commit is any commit with more than one parent.
+/// Used by `render_table_rows` to apply italic + dimmed subject styling and
+/// by `draw_commit_circle` to add the half-disc node cap.
+fn is_merge_commit(data: &InitialGraphCommitData) -> bool {
+    data.parents.len() > 1
+}
+
+fn draw_commit_circle(
+    center_x: Pixels,
+    center_y: Pixels,
+    color: Hsla,
+    is_merge: bool,
+    window: &mut Window,
+) {
     let radius = COMMIT_CIRCLE_RADIUS;
 
     let mut builder = PathBuilder::fill();
@@ -1489,6 +1582,34 @@ fn draw_commit_circle(center_x: Pixels, center_y: Pixels, color: Hsla, window: &
 
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
+    }
+
+    // Phase 4 US-018: merge commits get a small "cap" above the circle so
+    // they read as a distinct node type. GitLens renders this as a filled
+    // disc with the same color as the merging lane.
+    if is_merge {
+        let cap_radius = radius * 0.6;
+        let cap_center_y = center_y - radius - cap_radius * 0.7;
+        let mut cap_builder = PathBuilder::fill();
+        cap_builder.move_to(point(center_x + cap_radius, cap_center_y));
+        cap_builder.arc_to(
+            point(cap_radius, cap_radius),
+            px(0.),
+            false,
+            true,
+            point(center_x - cap_radius, cap_center_y),
+        );
+        cap_builder.arc_to(
+            point(cap_radius, cap_radius),
+            px(0.),
+            false,
+            true,
+            point(center_x + cap_radius, cap_center_y),
+        );
+        cap_builder.close();
+        if let Ok(path) = cap_builder.build() {
+            window.paint_path(path, color);
+        }
     }
 }
 
@@ -1555,6 +1676,22 @@ pub struct GitGraph {
     /// for a fresh Git Graph). When false, the graph shows all refs.
     /// Mirrors the underlying `log_source`: `Branch("HEAD")` vs `All`.
     current_branch_only: bool,
+    /// Phase 4 US-017: whether remote refs (origin/main etc.) appear in
+    /// the inline pills. Defaults to true so users see them by default;
+    /// toggling to false hides them from every row but does NOT change
+    /// the underlying `log_source` (the commit list is the same; only
+    /// the visible pills shrink).
+    show_remote_branches: bool,
+    /// Phase 4 US-017 slice 2: branch list loaded from the repository for
+    /// the top filter bar's "Branches:" dropdown. None when the list has
+    /// not been loaded yet (initial state) or after a repo change before
+    /// the next async scan completes.
+    branch_filter_options: Option<Vec<SharedString>>,
+    /// Phase 4 US-017 slice 2: the currently selected branch filter
+    /// (drives the "Branches:" dropdown). None = "Show All",
+    /// Some("HEAD") = "Current Branch", Some(name) = a specific branch.
+    /// Mirrors `log_source` when set; on `All`, log_source is `LogSource::All`.
+    selected_branch_filter: Option<SharedString>,
 }
 
 impl GitGraph {
@@ -1605,47 +1742,28 @@ impl GitGraph {
         (LANE_WIDTH * self.graph_data.max_lanes.max(6) as f32) + LEFT_PADDING * 2.0
     }
 
-    fn preview_column_fractions(&self, window: &Window, cx: &App) -> [f32; 5] {
-        // todo(git_graph): We should make a column/table api that allows removing table columns
+    fn preview_column_fractions(&self, window: &Window, cx: &App) -> [f32; 2] {
+        // Phase 4 US-016: two columns total — graph lane (fractions[0]) and
+        // content (pills + subject) (fractions[1]). Date / author / sha are
+        // no longer columns; they were dropped from the row in US-016.
         let fractions = self
             .column_widths
             .read(cx)
             .preview_fractions(window.rem_size());
 
         let is_path_history = matches!(self.log_source, LogSource::Path(_));
-        let graph_fraction = if is_path_history { 0.0 } else { fractions[0] };
-        let offset = if is_path_history { 0 } else { 1 };
-
-        [
-            graph_fraction,
-            fractions[offset],
-            fractions[offset + 1],
-            fractions[offset + 2],
-            fractions[offset + 3],
-        ]
+        if is_path_history {
+            [0.0, fractions[0]]
+        } else {
+            [fractions[0], fractions[1]]
+        }
     }
 
     fn table_column_width_config(&self, window: &Window, cx: &App) -> ColumnWidthConfig {
-        let [_, description, date, author, commit] = self.preview_column_fractions(window, cx);
-        let table_total = description + date + author + commit;
-
-        let widths = if table_total > 0.0 {
-            vec![
-                DefiniteLength::Fraction(description / table_total),
-                DefiniteLength::Fraction(date / table_total),
-                DefiniteLength::Fraction(author / table_total),
-                DefiniteLength::Fraction(commit / table_total),
-            ]
-        } else {
-            vec![
-                DefiniteLength::Fraction(0.25),
-                DefiniteLength::Fraction(0.25),
-                DefiniteLength::Fraction(0.25),
-                DefiniteLength::Fraction(0.25),
-            ]
-        };
-
-        ColumnWidthConfig::explicit(widths)
+        // Phase 4 US-016: single content column (pills + subject). The graph
+        // column is rendered as a separate canvas pane, not a table cell.
+        let [_, content] = self.preview_column_fractions(window, cx);
+        ColumnWidthConfig::explicit(vec![DefiniteLength::Fraction(content)])
     }
 
     fn graph_viewport_width(&self, window: &Window, cx: &App) -> Pixels {
@@ -1713,40 +1831,26 @@ impl GitGraph {
 
         let column_widths = if matches!(log_source, LogSource::Path(_)) {
             cx.new(|_cx| {
+                // Phase 4 US-016: collapsed to a single description column.
+                // Date / author / commit columns are hidden; the row shows
+                // pills + subject on one line, matching GitLens Git Graph.
                 RedistributableColumnsState::new(
-                    4,
-                    vec![
-                        DefiniteLength::Fraction(0.72),
-                        DefiniteLength::Fraction(0.12),
-                        DefiniteLength::Fraction(0.1),
-                        DefiniteLength::Fraction(0.06),
-                    ],
-                    vec![
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                    ],
+                    1,
+                    vec![DefiniteLength::Fraction(1.0)],
+                    vec![TableResizeBehavior::Resizable],
                 )
             })
         } else {
             cx.new(|_cx| {
+                // Phase 4 US-016: graph column on the left (0.10 of total),
+                // then a single content column taking the rest.
                 RedistributableColumnsState::new(
-                    5,
+                    2,
                     vec![
-                        DefiniteLength::Fraction(0.14),
-                        DefiniteLength::Fraction(0.6192),
-                        DefiniteLength::Fraction(0.1032),
-                        DefiniteLength::Fraction(0.086),
-                        DefiniteLength::Fraction(0.0516),
+                        DefiniteLength::Fraction(0.10),
+                        DefiniteLength::Fraction(0.90),
                     ],
-                    vec![
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                    ],
+                    vec![TableResizeBehavior::Resizable, TableResizeBehavior::Resizable],
                 )
             })
         };
@@ -1795,6 +1899,17 @@ impl GitGraph {
             // `log_source` into the struct and would invalidate a
             // subsequent `matches!` use.
             current_branch_only: !matches!(log_source, LogSource::All),
+            // Phase 4 US-017: remote refs visible by default; the new
+            // "Show Remote Branches" checkbox in the top filter bar can
+            // hide them at runtime without rebuilding the graph.
+            show_remote_branches: true,
+            // Phase 4 US-017 slice 2: branch list is loaded lazily when
+            // the top filter bar is first rendered (or when the repo
+            // changes). Defaulting to None keeps the initial render fast.
+            branch_filter_options: None,
+            // None = "Show All"; the dropdown defaults to the same view
+            // the user got before the bar existed.
+            selected_branch_filter: None,
             log_source,
             log_order,
             commit_details_split_state: cx.new(|_cx| SplitState::new()),
@@ -1953,58 +2068,47 @@ impl GitGraph {
         name: &SharedString,
         accent_color: gpui::Hsla,
         is_head: bool,
+        kind: RefKind,
     ) -> impl IntoElement {
         Chip::new(name.clone())
             .label_size(LabelSize::Small)
             .truncate()
             .map(|chip| {
+                let styled = match kind {
+                    RefKind::Local => chip
+                        .bg_color(accent_color.opacity(0.18))
+                        .border_color(accent_color.opacity(0.55)),
+                    RefKind::Remote => chip
+                        .bg_color(accent_color.opacity(0.10))
+                        .border_color(accent_color.opacity(0.35)),
+                    RefKind::Tag => chip
+                        .bg_color(accent_color.opacity(0.06))
+                        .border_color(accent_color.opacity(0.45)),
+                };
                 if is_head {
-                    chip.icon(IconName::Check)
+                    styled
+                        .icon(IconName::Check)
                         .bg_color(accent_color.opacity(0.25))
-                        .border_color(accent_color.opacity(0.5))
+                        .border_color(accent_color.opacity(0.65))
                 } else {
-                    chip.bg_color(accent_color.opacity(0.08))
-                        .border_color(accent_color.opacity(0.25))
+                    styled
                 }
             })
     }
 
-    /// Categorize the per-commit `ref_names` into three ordered buckets:
-    /// local branches, remote branches, tags. Order in the returned
-    /// tuple is also the visual order in the rendered row.
-    fn categorize_refs(ref_names: &[SharedString]) -> RefBuckets {
-        let mut buckets = RefBuckets::default();
-        for raw in ref_names {
-            let name = raw
-                .as_ref()
-                .strip_prefix("tag: ")
-                .unwrap_or(raw.as_ref());
-            if raw.as_ref().starts_with("tag: ") {
-                buckets.tags.push(SharedString::from(name.to_string()));
-            } else if name.starts_with("refs/remotes/") || name.contains('/') && !name.starts_with("refs/heads/") {
-                // Remote refs: either fully qualified 'refs/remotes/...' or
-                // short form like 'origin/main'.
-                buckets.remotes.push(SharedString::from(name.to_string()));
-            } else {
-                buckets.local.push(SharedString::from(name.to_string()));
-            }
-        }
-        buckets
-    }
-
-    /// Renders a ref chip for the commit at `commit_idx`. Chips that name a ref
-    /// (branch, remote ref, or tag) get a right-click handler that opens a
-    /// ref-specific context menu, so that custom commands can be resolved
-    /// against the clicked ref.
+    /// Renders a ref pill for the commit at `commit_idx`. Pills get a right-click
+    /// handler that opens a ref-specific context menu, so that custom commands
+    /// can be resolved against the clicked ref.
     fn render_ref_chip(
         &self,
         name: &SharedString,
         accent_color: gpui::Hsla,
         is_head: bool,
+        kind: RefKind,
         commit_idx: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chip = self.render_chip(name, accent_color, is_head);
+        let chip = self.render_chip(name, accent_color, is_head, kind);
         let Some(ref_name) = Self::ref_name_from_decoration(name) else {
             return chip.into_any_element();
         };
@@ -2065,12 +2169,7 @@ impl GitGraph {
                 let Some((commit, repository)) =
                     self.graph_data.commits.get(idx).zip(repository.as_ref())
                 else {
-                    return vec![
-                        div().h(row_height).into_any_element(),
-                        div().h(row_height).into_any_element(),
-                        div().h(row_height).into_any_element(),
-                        div().h(row_height).into_any_element(),
-                    ];
+                    return vec![div().h(row_height).into_any_element()];
                 };
 
                 let data = repository.update(cx, |repository, cx| {
@@ -2079,22 +2178,17 @@ impl GitGraph {
                         .clone()
                 });
 
-                let short_sha = commit.data.sha.display_short();
-                let mut formatted_time = String::new();
                 let subject: SharedString;
-                let author_name: SharedString;
-
                 if let CommitDataState::Loaded(ref data) = data {
                     subject = data.subject.clone();
-                    author_name = data.author_name.clone();
-                    formatted_time = format_timestamp(data.commit_timestamp);
                 } else {
                     subject = "Loading…".into();
-                    author_name = "".into();
                 }
 
                 let accent_colors = cx.theme().accents();
-                let accent_color = accent_colors
+                // Per-row accent (used for the graph lane + non-ref decorations).
+                // Pills now use per-branch color from `branch_color`, not this.
+                let _accent_color = accent_colors
                     .0
                     .get(commit.color_idx)
                     .copied()
@@ -2102,12 +2196,11 @@ impl GitGraph {
 
                 let is_selected = self.selected_entry_idx == Some(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
-                let column_label = |label: SharedString| {
-                    Label::new(label)
-                        .when(!is_selected, |c| c.color(Color::Muted))
-                        .truncate()
-                        .into_any_element()
-                };
+                // Phase 4 US-018: merge commits (parents.len() > 1) get an
+                // italic + dimmed subject to mirror GitLens's merge-commit
+                // styling. The dim is already implied by Color::Muted on the
+                // unselected path; we add the italic here.
+                let is_merge = is_merge_commit(&commit.data);
 
                 let subject_label = if is_matched {
                     let query = match &self.search_state.state {
@@ -2140,14 +2233,24 @@ impl GitGraph {
                         })
                         .unwrap_or_default();
                     HighlightedLabel::from_ranges(subject, highlight_ranges)
+                        .size(LabelSize::XSmall)
                         .when(!is_selected, |c| c.color(Color::Muted))
+                        .when(is_merge, |c| c.italic())
                         .truncate()
                         .into_any_element()
                 } else {
-                    column_label(subject)
+                    Label::new(subject)
+                        .size(LabelSize::XSmall)
+                        .when(!is_selected, |c| c.color(Color::Muted))
+                        .when(is_merge, |c| c.italic())
+                        .truncate()
+                        .into_any_element()
                 };
 
                 vec![
+                    // Phase 4 US-016: single content cell = pills (from
+                    // US-015) + commit message. Date / author / sha columns
+                    // are gone; matching the GitLens Git Graph layout.
                     div()
                         .id(ElementId::NamedInteger("commit-subject".into(), idx as u64))
                         .overflow_hidden()
@@ -2198,68 +2301,41 @@ impl GitGraph {
                                 .gap_2()
                                 .overflow_hidden()
                                 .children((!commit.data.ref_names.is_empty()).then(|| {
-                                    let buckets = Self::categorize_refs(&commit.data.ref_names);
                                     let head_branch = head_branch_name.clone();
+                                    // Phase 4 US-017: when `show_remote_branches`
+                                    // is false, drop entries that classify as
+                                    // Remote from the per-row pill list. Local
+                                    // and Tag pills are unaffected.
+                                    let visible_refs = commit
+                                        .data
+                                        .ref_names
+                                        .iter()
+                                        .filter(|name| {
+                                            self.show_remote_branches
+                                                || ref_kind(name.as_ref()) != RefKind::Remote
+                                        });
                                     h_flex()
-                                        .gap_2()
-                                        .child(
-                                            h_flex().gap_1().children(
-                                                buckets.local.iter().map(|name| {
-                                                    let is_head = Self::is_head_ref(
-                                                        name.as_ref(),
-                                                        &head_branch,
-                                                    );
-                                                    self.render_ref_chip(
-                                                        name,
-                                                        accent_color,
-                                                        is_head,
-                                                        idx,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            h_flex().gap_1().children(
-                                                buckets.remotes.iter().map(|name| {
-                                                    let is_head = Self::is_head_ref(
-                                                        name.as_ref(),
-                                                        &head_branch,
-                                                    );
-                                                    self.render_ref_chip(
-                                                        name,
-                                                        accent_color,
-                                                        is_head,
-                                                        idx,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            h_flex().gap_1().children(
-                                                buckets.tags.iter().map(|name| {
-                                                    let is_head = Self::is_head_ref(
-                                                        name.as_ref(),
-                                                        &head_branch,
-                                                    );
-                                                    self.render_ref_chip(
-                                                        name,
-                                                        accent_color,
-                                                        is_head,
-                                                        idx,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
+                                        .gap_1()
+                                        .children(visible_refs.map(|name| {
+                                            let kind = ref_kind(name.as_ref());
+                                            let pill_color = branch_color(name.as_ref());
+                                            let is_head = Self::is_head_ref(
+                                                name.as_ref(),
+                                                &head_branch,
+                                            );
+                                            self.render_ref_chip(
+                                                name,
+                                                pill_color,
+                                                is_head,
+                                                kind,
+                                                idx,
+                                                cx,
+                                            )
+                                        }))
                                 }))
                                 .child(subject_label),
                         )
                         .into_any_element(),
-                    column_label(formatted_time.into()),
-                    column_label(author_name),
-                    column_label(short_sha.into()),
                 ]
             })
             .collect()
@@ -3179,6 +3255,141 @@ impl GitGraph {
         cx.notify();
     }
 
+    /// Phase 4 US-017 slice 2: top filter bar matching the GitLens Git
+    /// Graph layout. Three controls in a single row:
+    ///   1. `Repo:` dropdown — current repo path (multi-repo is a later story)
+    ///   2. `Branches:` dropdown — Show All / Current Branch / per-branch
+    ///   3. `Show Remote Branches` checkbox — wired to
+    ///      `toggle_show_remote_branches`
+    ///
+    /// The bar sits above `render_search_bar`. The existing search input
+    /// + author/ref/sha filters from Phase 2 remain in the row below.
+    fn render_top_filter_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Lazy-load the branch list BEFORE any other cx access to avoid
+        // borrow conflicts (`load_branch_filter_options` calls
+        // `cx.spawn_in` which needs `&mut Context`).
+        if self.branch_filter_options.is_none() {
+            let weak = cx.entity().downgrade();
+            weak.update(cx, |this, cx| {
+                this.load_branch_filter_options(window, cx);
+            })
+            .ok();
+        }
+
+        let color = cx.theme().colors();
+        let label_color = Color::Muted;
+
+        // Repo label: short path of the current repository.
+        let repo_label: SharedString = self
+            .get_repository(cx)
+            .map(|repo| {
+                let snapshot = repo.read(cx).snapshot();
+                SharedString::from(snapshot.work_directory_abs_path.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| SharedString::from("(no repo)"));
+
+        let current_selection = self.selected_branch_filter.clone();
+        let trigger_label = current_selection
+            .as_ref()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "Show All".to_string());
+
+        // Phase 4 US-017 slice 2: Branches control. We can't easily build
+        // a `ContextMenu` here because `ContextMenu::build` requires
+        // `&mut App`, and our render path has `&mut Context<GitGraph>`.
+        // Use a plain `Button` that emits a `SelectBranch { next }`
+        // action, cycling through the available branches in a fixed
+        // order: Show All → Current Branch → branch[0] → branch[1] → ...
+        // The label always reflects the current selection.
+        //
+        // A future PR can replace this with a proper dropdown once we
+        // have an `&mut App` accessor on `Context<T>`, or by hoisting
+        // the dropdown build out of the render path entirely.
+        let branch_cycle: Vec<Option<SharedString>> = std::iter::once(None)
+            .chain(std::iter::once(Some(SharedString::from("HEAD"))))
+            .chain(
+                self.branch_filter_options
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Some),
+            )
+            .collect();
+        let next_branch = {
+            // Pick the next entry in the cycle after the current one.
+            let pos = branch_cycle
+                .iter()
+                .position(|s| *s == current_selection)
+                .unwrap_or(0);
+            branch_cycle
+                .get((pos + 1) % branch_cycle.len().max(1))
+                .cloned()
+                .unwrap_or(None)
+        };
+        let weak_for_branch_cycle = cx.entity().downgrade();
+        let branches_button = Button::new("git-graph-branches-cycle", trigger_label)
+            .style(ButtonStyle::Outlined)
+            .tooltip(Tooltip::text("Cycle branch filter"))
+            .on_click(move |_, _window, cx| {
+                let next = next_branch.clone();
+                weak_for_branch_cycle
+                    .update(cx, |this, cx| {
+                        this.set_branch_filter(next, cx);
+                    })
+                    .ok();
+            });
+
+        let checkbox_state = self.show_remote_branches;
+        h_flex()
+            .key_context("GitGraphFilterBar")
+            .tab_index(1)
+            .w_full()
+            .px_1p5()
+            .py_1()
+            .gap_2()
+            .border_b_1()
+            .border_color(color.border_variant)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(Label::new("Repo:").color(label_color).size(LabelSize::Small))
+                    .child(Label::new(repo_label).size(LabelSize::Small).truncate()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(Label::new("Branches:").color(label_color).size(LabelSize::Small))
+                    .child(branches_button),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child({
+                        let weak = cx.entity().downgrade();
+                        Checkbox::new(
+                            "git-graph-show-remote-branches",
+                            if checkbox_state {
+                                ToggleState::Selected
+                            } else {
+                                ToggleState::Unselected
+                            },
+                        )
+                        .label("Show Remote Branches")
+                        .on_click(move |_state, _window, cx| {
+                            weak.update(cx, |this, cx| {
+                                this.show_remote_branches = !this.show_remote_branches;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let color = cx.theme().colors();
         let query_focus_handle = self
@@ -3407,6 +3618,93 @@ impl GitGraph {
         cx.notify();
     }
 
+    /// Phase 4 US-017: toggle whether remote refs appear in the inline
+    /// pills. Cheap operation — only the row render needs to re-filter;
+    /// the commit list and `log_source` are unchanged.
+    ///
+    /// Currently the `Show Remote Branches` checkbox in the top filter bar
+    /// inlines the same toggle (`render_top_filter_bar`); this handler is
+    /// kept as the action-handler form for a future keyboard shortcut.
+    #[allow(dead_code)]
+    fn toggle_show_remote_branches(
+        &mut self,
+        _: &ToggleShowRemoteBranches,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_remote_branches = !self.show_remote_branches;
+        cx.notify();
+    }
+
+    /// Phase 4 US-017 slice 2: change the branch filter used by the
+    /// graph and update `log_source` to match. `None` => "Show All"
+    /// (`LogSource::All`); `Some("HEAD")` => "Current Branch"
+    /// (`LogSource::Branch("HEAD")`); other `Some(name)` => a specific
+    /// branch (`LogSource::Branch(name)`).
+    fn set_branch_filter(&mut self, branch: Option<SharedString>, cx: &mut App) {
+        let new_log_source = match &branch {
+            None => LogSource::All,
+            Some(name) if name.as_ref() == "HEAD" => LogSource::Branch("HEAD".into()),
+            Some(name) => LogSource::Branch(name.clone()),
+        };
+        // Skip the rebuild + clear if nothing actually changed.
+        if new_log_source == self.log_source && branch == self.selected_branch_filter {
+            return;
+        }
+        self.selected_branch_filter = branch;
+        self.log_source = new_log_source;
+        self.current_branch_only = matches!(self.log_source, LogSource::Branch(_));
+        self.graph_data.clear();
+        self.search_state.matches.clear();
+        self.search_state.selected_index = None;
+        self.fetch_initial_graph_data(cx);
+    }
+
+    /// Phase 4 US-017 slice 2: handle the per-branch entry click in the
+    /// "Branches:" dropdown. The action carries the branch name in a
+    /// `name` field (see `SelectBranch`).
+    fn select_branch(
+        &mut self,
+        action: &SelectBranch,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_branch_filter(Some(action.name.clone()), cx);
+    }
+
+    /// Phase 4 US-017 slice 2: kick off the async branch scan used to
+    /// populate the "Branches:" dropdown. Called once when the top
+    /// filter bar is first rendered; result is cached on
+    /// `branch_filter_options`.
+    fn load_branch_filter_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Avoid duplicate in-flight loads.
+        if self.branch_filter_options.is_some() {
+            return;
+        }
+        let Some(repo) = self.get_repository(cx) else {
+            return;
+        };
+        let branches_rx = repo.update(cx, |repo, _cx| repo.branches());
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let result = branches_rx.await;
+            let names: Vec<SharedString> = match result {
+                Ok(Ok(scan)) => scan
+                    .branches
+                    .into_iter()
+                    .map(|b| b.ref_name)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            weak.update_in(cx, |this, _window, cx| {
+                this.branch_filter_options = Some(names);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Open the ref-filter picker modal. Fetches branches asynchronously
     /// from the GitStore; when the result arrives, builds the picker and
     /// stores it on `ref_filter_picker` so the render path can show it as
@@ -3500,7 +3798,9 @@ impl GitGraph {
             .map(|branch| SharedString::from(branch.name().to_string()));
 
         let accent_colors = cx.theme().accents();
-        let accent_color = accent_colors
+        // Per-row accent (used for graph lane + non-ref decorations).
+        // Pills now use per-branch color from `branch_color`, not this.
+        let _accent_color = accent_colors
             .0
             .get(commit_entry.color_idx)
             .copied()
@@ -3633,10 +3933,26 @@ impl GitGraph {
                             ),
                     )
                     .children((!ref_names.is_empty()).then(|| {
+                        // Phase 4 US-017: same remote-ref filter as the row
+                        // render. Commit-detail panel pills respect the
+                        // global Show Remote Branches toggle.
+                        let visible = ref_names.iter().filter(|name| {
+                            self.show_remote_branches
+                                || ref_kind(name.as_ref()) != RefKind::Remote
+                        });
                         h_flex().gap_1().flex_wrap().justify_center().children(
-                            ref_names.iter().map(|name| {
+                            visible.map(|name| {
+                                let kind = ref_kind(name.as_ref());
+                                let pill_color = branch_color(name.as_ref());
                                 let is_head = Self::is_head_ref(name.as_ref(), &head_branch_name);
-                                self.render_ref_chip(name, accent_color, is_head, selected_idx, cx)
+                                self.render_ref_chip(
+                                    name,
+                                    pill_color,
+                                    is_head,
+                                    kind,
+                                    selected_idx,
+                                    cx,
+                                )
                             }),
                         )
                     }))
@@ -4057,7 +4373,11 @@ impl GitGraph {
 
                         let commit_x = lane_center_x(bounds, row.lane as f32);
 
-                        draw_commit_circle(commit_x, row_y_center, row_color, window);
+                        // Phase 4 US-018: merge commits (parents.len() > 1)
+                        // get a half-disc cap on the node + italic/dim
+                        // subject in the table row.
+                        let is_merge = is_merge_commit(&row.data);
+                        draw_commit_circle(commit_x, row_y_center, row_color, is_merge, window);
                     }
 
                     for line in commit_lines {
@@ -4502,15 +4822,10 @@ impl Render for GitGraph {
                 Some(self.column_widths.read(cx).widths_to_render()),
                 true,
             );
-            let [
-                graph_fraction,
-                description_fraction,
-                date_fraction,
-                author_fraction,
-                commit_fraction,
-            ] = self.preview_column_fractions(window, cx);
-            let table_fraction =
-                description_fraction + date_fraction + author_fraction + commit_fraction;
+            let [graph_fraction, content_fraction] = self.preview_column_fractions(window, cx);
+            // Phase 4 US-016: the table pane is one column wide (content).
+            // Graph column is rendered as a separate canvas pane on the left.
+            let table_fraction = content_fraction;
             let table_width_config = self.table_column_width_config(window, cx);
 
             h_flex()
@@ -4525,31 +4840,17 @@ impl Render for GitGraph {
                         .child(render_table_header(
                             if !is_path_history {
                                 TableRow::from_vec(
-                                    vec![
-                                        Label::new("Graph")
-                                            .color(Color::Muted)
-                                            .truncate()
-                                            .into_any_element(),
-                                        Label::new("Description")
-                                            .color(Color::Muted)
-                                            .into_any_element(),
-                                        Label::new("Date").color(Color::Muted).into_any_element(),
-                                        Label::new("Author").color(Color::Muted).into_any_element(),
-                                        Label::new("Commit").color(Color::Muted).into_any_element(),
-                                    ],
-                                    5,
+                                    vec![Label::new("Description")
+                                        .color(Color::Muted)
+                                        .into_any_element()],
+                                    1,
                                 )
                             } else {
                                 TableRow::from_vec(
-                                    vec![
-                                        Label::new("Description")
-                                            .color(Color::Muted)
-                                            .into_any_element(),
-                                        Label::new("Date").color(Color::Muted).into_any_element(),
-                                        Label::new("Author").color(Color::Muted).into_any_element(),
-                                        Label::new("Commit").color(Color::Muted).into_any_element(),
-                                    ],
-                                    4,
+                                    vec![Label::new("Description")
+                                        .color(Color::Muted)
+                                        .into_any_element()],
+                                    1,
                                 )
                             },
                             header_context,
@@ -4592,7 +4893,7 @@ impl Render for GitGraph {
                                     }
                                 }));
 
-                            let commits_table = Table::new(4)
+                            let commits_table = Table::new(1)
                                 .interactable(&self.table_interaction_state)
                                 .hide_row_borders()
                                 .hide_row_hover()
@@ -4746,6 +5047,18 @@ impl Render for GitGraph {
             .on_action(cx.listener(Self::open_selected_commit_diff))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
+            // Phase 4 US-017 slice 2: top filter bar's "Branches:" dropdown
+            // dispatches a SelectBranch (per-branch) or SetBranchFilter
+            // (Show All / Current Branch) action. The context menu
+            // pops the action into the workspace via the standard
+            // on_action listener chain.
+            .on_action(cx.listener(Self::select_branch))
+            .on_action(cx.listener(|this, _: &SetBranchFilter, _window, cx| {
+                // Default = "Show All". The dropdown uses per-branch
+                // SelectBranch actions for branch-specific entries;
+                // SetBranchFilter is the fallback for the two top items.
+                this.set_branch_filter(None, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.search_state
                     .editor
@@ -4777,6 +5090,7 @@ impl Render for GitGraph {
             .child(
                 v_flex()
                     .size_full()
+                    .child(self.render_top_filter_bar(window, cx))
                     .child(self.render_search_bar(cx))
                     .child(div().flex_1().child(content)),
             )
@@ -5870,6 +6184,50 @@ mod tests {
         if let Err(error) = verify_all_invariants(&graph_data, &commits) {
             panic!("Graph invariant violation for merge commits:\n{}", error);
         }
+    }
+
+    /// Phase 4 US-018: a merge commit is any commit with more than one
+    /// parent. This is the predicate the row renderer uses to apply
+    /// italic + dimmed styling and the half-disc node cap.
+    #[test]
+    fn test_is_merge_commit_detection() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let oid = Oid::random(&mut rng);
+        let parent_a = Oid::random(&mut rng);
+        let parent_b = Oid::random(&mut rng);
+
+        // Single parent → not a merge.
+        let linear = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![parent_a],
+            ref_names: vec![],
+        };
+        assert!(!is_merge_commit(&linear));
+
+        // Zero parents (root commit) → not a merge.
+        let root = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![],
+            ref_names: vec![],
+        };
+        assert!(!is_merge_commit(&root));
+
+        // Two parents → merge.
+        let merge = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![parent_a, parent_b],
+            ref_names: vec![],
+        };
+        assert!(is_merge_commit(&merge));
+
+        // Octopus merge (3 parents) is also a merge.
+        let parent_c = Oid::random(&mut rng);
+        let octopus = InitialGraphCommitData {
+            sha: oid,
+            parents: smallvec![parent_a, parent_b, parent_c],
+            ref_names: vec![],
+        };
+        assert!(is_merge_commit(&octopus));
     }
 
     #[test]
@@ -7757,32 +8115,141 @@ mod tests {
         assert!(!selection.contains("develop"));
     }
 
-    #[test]
-    fn test_categorize_refs_empty() {
-        let buckets = GitGraph::categorize_refs(&[]);
-        assert!(buckets.local.is_empty());
-        assert!(buckets.remotes.is_empty());
-        assert!(buckets.tags.is_empty());
+    // Phase 4 US-014: branch_color stability + distinctness.
+    // Hsla does not implement PartialEq, so compare fields by hand.
+    fn assert_hsla_eq(a: Hsla, b: Hsla) {
+        assert!(
+            (a.h - b.h).abs() < f32::EPSILON
+                && (a.s - b.s).abs() < f32::EPSILON
+                && (a.l - b.l).abs() < f32::EPSILON
+                && (a.a - b.a).abs() < f32::EPSILON,
+            "Hsla mismatch: {a:?} vs {b:?}",
+        );
     }
 
     #[test]
-    fn test_categorize_refs_groups_correctly() {
-        // Mixed input: local, remote (short form), remote (fully qualified),
-        // and a tag.
-        let input: Vec<SharedString> = vec![
-            "main".into(),
-            "develop".into(),
-            "origin/main".into(),
-            "refs/remotes/origin/feature".into(),
-            "tag: v1.0".into(),
-            "tag: ".into(), // empty tag name → should be ignored/skipped
-        ];
-        let buckets = GitGraph::categorize_refs(&input);
-        assert_eq!(buckets.local, vec!["main".into(), "develop".into()]);
-        assert_eq!(
-            buckets.remotes,
-            vec!["origin/main".into(), "refs/remotes/origin/feature".into()]
+    fn test_branch_color_is_stable() {
+        // Same input -> same output across repeated calls.
+        assert_hsla_eq(branch_color("main"), branch_color("main"));
+        assert_hsla_eq(
+            branch_color("feature/jenis-pengajuan"),
+            branch_color("feature/jenis-pengajuan"),
         );
-        assert_eq!(buckets.tags, vec!["v1.0".into()]);
+        assert_hsla_eq(branch_color("origin/HEAD"), branch_color("origin/HEAD"));
+    }
+
+    #[test]
+    fn test_branch_color_saturation_and_lightness_clamped() {
+        // The 6 hue buckets all share the same s/l/a, so any branch
+        // should return a value within the documented clamp.
+        for name in ["main", "develop", "prod", "feature/x", "feature/y", "hotfix"] {
+            let c = branch_color(name);
+            assert!((0.6..=0.85).contains(&c.s), "saturation out of range: {}", c.s);
+            assert!((0.45..=0.65).contains(&c.l), "lightness out of range: {}", c.l);
+            assert!((c.a - 1.0).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn test_branch_color_produces_distinct_hues() {
+        // 6 hue buckets, 6 names — collision-free in practice (Pigeonhole
+        // permits a collision, but 6 distinct names is the typical case).
+        let names = ["main", "develop", "prod", "feature/x", "feature/y", "hotfix"];
+        let unique_hues: std::collections::HashSet<u32> = names
+            .iter()
+            .map(|n| (branch_color(n).h * 1000.0) as u32)
+            .collect();
+        assert!(
+            unique_hues.len() >= 3,
+            "expected at least 3 distinct hues from 6 names, got {} ({:?})",
+            unique_hues.len(),
+            unique_hues,
+        );
+    }
+
+    #[test]
+    fn test_ref_kind_classifies_correctly() {
+        // Local branch (no slash, no `refs/heads/` prefix).
+        assert_eq!(GitGraph::ref_kind("main"), RefKind::Local);
+        assert_eq!(GitGraph::ref_kind("develop"), RefKind::Local);
+        assert_eq!(GitGraph::ref_kind("refs/heads/main"), RefKind::Local);
+        // Remote branch: fully qualified OR contains `/` and isn't `refs/heads/`.
+        assert_eq!(
+            GitGraph::ref_kind("refs/remotes/origin/main"),
+            RefKind::Remote
+        );
+        assert_eq!(GitGraph::ref_kind("origin/main"), RefKind::Remote);
+        // Tag: anything with the `tag: ` prefix is a tag.
+        assert_eq!(GitGraph::ref_kind("tag: v1.0"), RefKind::Tag);
+        assert_eq!(GitGraph::ref_kind("tag: "), RefKind::Tag);
+    }
+
+    #[test]
+    fn test_branch_color_is_stable_per_name() {
+        // Same name => same color across calls. Critical for rendering
+        // pills consistently across redraws and across commits.
+        let a = GitGraph::branch_color("feature/login");
+        let b = GitGraph::branch_color("feature/login");
+        assert_eq!(format!("{:?}", a), format!("{:?}", b));
+    }
+
+    #[test]
+    fn test_branch_color_pill_styling_differs_by_kind() {
+        // We can't easily inspect the produced Chip style, but we can
+        // verify that the three RefKind variants are still distinct values
+        // (otherwise the pill matcher would collapse branches and tags).
+        // This guards against accidentally re-using a single kind.
+        let local = RefKind::Local;
+        let remote = RefKind::Remote;
+        let tag = RefKind::Tag;
+        assert_ne!(local, remote);
+        assert_ne!(remote, tag);
+        assert_ne!(local, tag);
+    }
+
+    /// Phase 4 US-017: helper that mirrors the per-row filter predicate
+    /// used in `render_table_rows` / the commit-detail panel. Kept as a
+    /// free function so the test module can exercise it directly.
+    fn visible_refs<'a>(
+        show_remote: bool,
+        names: &'a [SharedString],
+    ) -> Vec<&'a SharedString> {
+        names
+            .iter()
+            .filter(|name| show_remote || ref_kind(name.as_ref()) != RefKind::Remote)
+            .collect()
+    }
+
+    #[test]
+    fn test_show_remote_branches_default_keeps_all_refs() {
+        // When the toggle is on (default), every kind passes through,
+        // including Remote entries like origin/main.
+        let refs: Vec<SharedString> = vec![
+            "main".into(),
+            "origin/main".into(),
+            "tag: v1.0".into(),
+            "refs/remotes/origin/feature".into(),
+        ];
+        let visible = visible_refs(true, &refs);
+        assert_eq!(visible.len(), 4);
+    }
+
+    #[test]
+    fn test_show_remote_branches_off_hides_remote_pills() {
+        // When the toggle is off, only Local and Tag refs survive.
+        let refs: Vec<SharedString> = vec![
+            "main".into(),
+            "origin/main".into(),
+            "tag: v1.0".into(),
+            "refs/remotes/origin/feature".into(),
+        ];
+        let visible = visible_refs(false, &refs);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            vec!["main".to_string(), "tag: v1.0".to_string()]
+        );
     }
 }

@@ -401,6 +401,17 @@ The graph toolbar exposes a search field plus three additional filters:
 
 Filters combine with `AND` semantics. A **ref filter** picker (toolbar button) lets you scope the graph to specific branches, and an **All branches / current branch** toggle switches the underlying `LogSource` between `All` and `HEAD`.
 
+### Visual Elements
+
+The row layout and node styling are designed to stay readable as the commit list grows:
+
+- **Single-line row layout** — Each commit row shows the inline ref pills followed by the subject on a single line. The previous separate author, date, and SHA columns are gone, matching the GitLens Git Graph layout.
+- **Inline ref pills with per-branch colors** — Each ref pointing at a commit (local branch, remote branch, tag) is rendered as a small rounded pill in a color derived from the ref name, so different branches are visually distinguishable at a glance. Pills are visually grouped by kind (local / remote / tag) via opacity.
+- **Top filter bar** — A persistent bar above the commit list exposes a **Repo** selector, a **Branches** button, and a **Show Remote Branches** checkbox. The remote toggle hides remote-classified pills in the per-row pill list without affecting local or tag pills.
+- **Merge commit styling** — Commits with more than one parent are rendered with an italic, dimmed subject and a small extra cap above the regular commit node, both in the merging lane's color. This mirrors GitLens's signature merge-commit look.
+
+Row density defaults to ~20px per row to fit more commits on screen; chips still fit comfortably without clipping, and the commit-node size is unchanged.
+
 ## Action Reference
 
 | Action                                    | Keybinding                            |

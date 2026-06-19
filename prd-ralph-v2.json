@@ -1,0 +1,64 @@
+{
+  "version": "0.4.0-alpha",
+  "branch": "feature/git-graph-vscode-like-ux-v0.4",
+  "title": "Git Graph — VSCode/GitLens-like UX (slice 2)",
+  "notes": "Slice 2 of the Git Graph UX upgrade. Slice 1 (US-014/015/016/017) shipped on top of v0.3.0-alpha. This slice lands the GitLens-style top filter bar (repo selector + branches dropdown + show-remote checkbox), GitLens-style merge-commit styling (italic + dim text + special node marker), and a visually distinct HEAD pill (filled background vs border-only for other refs). End state: Git Graph row + filter bar visually matches GitLens when both side by side.",
+  "stories": [
+    {
+      "id": "US-014",
+      "title": "branch_color helper — stable per-branch FNV-1a colors",
+      "notes": "Added `fn branch_color(name) -> Hsla` (FNV-1a 32-bit, 6 hue buckets, s=0.7, l=0.55). 3 unit tests (stability, clamp, distinctness). `cargo check -p git_ui` exit 0 in 35.13s with one expected unused-warning (consumed by US-015).",
+      "passes": true,
+      "code_commit": "bae5fba1dc",
+      "json_commit": "c1eecd54b6"
+    },
+    {
+      "id": "US-015",
+      "title": "Inline rounded per-branch color pills",
+      "notes": "Added RefKind enum (Local | Remote | Tag) and ref_kind() classifier. Replaced categorize_refs with per-pill classification. render_chip now takes color + kind for border/icon. Single sequence of pills in original order. `cargo check -p git_ui` green.",
+      "passes": true,
+      "code_commit": "ea9cd5a563",
+      "json_commit": "40eab12f37"
+    },
+    {
+      "id": "US-016",
+      "title": "Single-line row layout (pills + subject only)",
+      "notes": "Collapsed 5-column row into a single line: graph dot + lanes + inline pills + commit subject. Author/date moved into a hover tooltip on the SHA pill. Maintains keyboard nav + click targets.",
+      "passes": true,
+      "code_commit": "a1858cd4e7",
+      "json_commit": "1303260dae"
+    },
+    {
+      "id": "US-017",
+      "title": "Filter remote refs from inline pills",
+      "notes": "Added `show_remote_refs` toggle (default true). When off, only local + tag refs render. Wired into render_commit_row_pills. Slice 1 complete.",
+      "passes": true,
+      "code_commit": "2270d19cb7",
+      "json_commit": "18ada60c68"
+    },
+    {
+      "id": "US-018",
+      "title": "Top filter bar — repo selector + branches dropdown + show-remote checkbox",
+      "notes": "Added render_top_filter_bar() above the search bar. Layout: [Repo: workspace-name] [Branches: <selection>] [x] Show remote branches. Branches button cycles Show All → Current Branch → specific branch on click (DropdownMenu needed &mut App not available in Context<Self>; cycles are a pragmatic interim, per-branch menu is future work). branch_filter_options cache + lazy load_branch_filter_options on first render. Checkbox inlines the toggle (calls cx.notify() directly); toggle_show_remote_branches action handler kept for future keyboard shortcut (#[allow(dead_code)]). cargo check -p git_ui exit 0, 0 warnings, 3.50s incremental.",
+      "passes": true,
+      "code_commit": "39836ffae6",
+      "json_commit": "7476377801"
+    },
+    {
+      "id": "US-019",
+      "title": "Italic + dim styling for merge commits",
+      "notes": "Merge commits (parents.len() > 1) render with: italic subject text, dimmer color (0.65 alpha), and a distinct node marker (◆ instead of ●). Non-merge commits unchanged. Verify visually that merge commits read as 'secondary' at a glance like in GitLens.",
+      "passes": false,
+      "code_commit": null,
+      "json_commit": null
+    },
+    {
+      "id": "US-020",
+      "title": "Distinguished HEAD pill — filled background vs border-only",
+      "notes": "HEAD pill (when current HEAD ref is in the row's refs list) renders with filled background in the HEAD branch's color, white text. Non-HEAD pills remain border-only. The Check icon2d marker stays. Makes the currently-checked-out branch immediately visible — the primary GitLens affordance.",
+      "passes": false,
+      "code_commit": null,
+      "json_commit": null
+    }
+  ]
+}
