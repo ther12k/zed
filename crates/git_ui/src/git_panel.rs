@@ -5202,7 +5202,7 @@ impl GitPanel {
                     .color(Color::Muted),
             )
             .child(
-                Label::new("Opened in the editor area — close it to fall back to Changes.")
+                Label::new("Opened in the editor area.")
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -5330,9 +5330,20 @@ impl GitPanel {
     }
 
     fn set_active_tab(&mut self, tab: GitPanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab == tab {
+        // Phase 5 US-021 (Pi review, required fix): the Git Graph
+        // tab must dispatch `git_graph::ToggleFocus` even when the
+        // tab is already active — otherwise clicking an
+        // already-active Git Graph tab is a no-op, which violates
+        // the acceptance criterion "Clicking the Git Graph tab
+        // focuses the existing GitGraph workspace item, exactly as
+        // if `git_graph::ToggleFocus` had been invoked from the
+        // command palette". For Changes / Branches the early return
+        // is the right behavior (idempotent re-click should not
+        // reload history / clear subscriptions).
+        if self.active_tab == tab && !matches!(tab, GitPanelTab::GitGraph) {
             return;
         }
+        let was_active = self.active_tab == tab;
         self.active_tab = tab;
         match tab {
             GitPanelTab::Branches => {
@@ -5346,17 +5357,24 @@ impl GitPanel {
                 self.focused_history_entry = None;
                 self._repo_subscriptions.clear();
             }
-            // Phase 5 US-021: switching to the Git Graph tab focuses
-            // the panel and dispatches `git_graph::ToggleFocus`. The
-            // action handler in `git_graph::init` calls
-            // `open_or_reuse_graph`, which focuses the existing
-            // GitGraph item or opens a new one in the editor area.
+            // Phase 5 US-021: switching to (or re-clicking) the Git
+            // Graph tab focuses the panel and dispatches
+            // `git_graph::ToggleFocus`. The action handler in
+            // `git_graph::init` calls `open_or_reuse_graph`, which
+            // focuses the existing GitGraph item or opens a new one
+            // in the editor area. Dispatching on re-click is the
+            // Pi-required fix above.
             GitPanelTab::GitGraph => {
                 self.focus_handle.focus(window, cx);
                 cx.dispatch_action(&crate::git_graph::ToggleFocus);
             }
         }
-        cx.notify();
+        if was_active {
+            // Re-click case: we deliberately fired the action
+            // without a state change, so no notify is needed.
+        } else {
+            cx.notify();
+        }
     }
 
     fn preload_commit_history(&mut self, cx: &mut Context<Self>) {
