@@ -32,8 +32,8 @@
         "cargo check -p git_ui -p zed passes"
       ],
       "priority": 22,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Implementation: lazy `git_graph_entity: Option<Entity<GitGraph>>` field on GitPanel + `pub(crate) fn activate_git_graph_tab(&mut self, window, cx)` entry point. `set_active_tab` is dispatch-free (no recursion surface). The `git_graph::ToggleFocus` action handler was moved out of `git_graph::init` and into `git_panel::register` so it (1) calls `workspace.reveal_panel::<GitPanel>(window, cx)` to open the panel and (2) calls `panel.update(cx, |p, cx| p.activate_git_graph_tab(window, cx))` to activate the GitGraph tab. Pi round-4 review caught one issue: initial tab focus was going to the GitPanel chrome instead of the GitGraph workspace item. Fix in commit a70fa511c9: after creating the entity, focus `entity.read(cx).focus_handle(cx)` instead of `self.focus_handle`. The `cx.defer` pattern from the round-4 sketch was dropped in favor of synchronous creation on first render (cleaner for this Zed's render loop; defer would defer a frame of empty placeholder). ItemRemoved observer falls back to Changes tab if the active GitGraph entity gets removed. Verification: cargo check -p git_ui clean; cargo check -p zed clean in 27.95s. Commits: 1329830e47 (feat) + a70fa511c9 (Pi review focus fix)."
     },
     {
       "id": "US-023",
@@ -47,8 +47,8 @@
         "cargo check -p git_ui -p zed passes"
       ],
       "priority": 23,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Asset already existed in tree but did not match the v0.5 AC contract (was 16x16 viewBox with hardcoded #C6CAD0 stroke). Rewrote assets/icons/git_graph.svg to viewBox='0 0 24 24' with stroke='currentColor', 2 lanes (left main + right side branch) + 5 commit nodes (3 on lane 1, 2 on lane 2) + 1 curve connector. IconName::GitGraph already registered at crates/icons/src/icons.rs:161. Three call sites already use IconName::GitGraph: crates/git_ui/src/commit_view.rs:1408 (show-in-git-graph button), crates/git_ui/src/git_graph.rs:5165 (GitGraph view header), crates/git_ui/src/git_panel.rs:5264 (new Git Graph tab icon). The other 10 IconName::GitBranch call sites are branch-related UI (branch picker, ref filter, project diff, askpass, commit modal) and correctly stay as GitBranch — the migration in the AC refers specifically to the Git Graph view/tab IconButtons, not all branch-related icons."
     },
     {
       "id": "US-024",
