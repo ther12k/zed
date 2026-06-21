@@ -16,8 +16,8 @@
         "cargo check -p git_ui -p zed passes"
       ],
       "priority": 21,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Implementation deviates from the strict VS Code 'Activity Bar' wording (this Zed has multi_workspace + agent sidebar, not VS Code's Activity Bar; the Source Control panel is reached via the bottom-left status bar button as before). The entry-point is moved into the Source Control panel itself as a third tab, which is the closest faithful mapping: a `Git Graph` tab now sits in the GitPanel tab bar next to `Changes` and `Branches` (the previous `History` tab was renamed to `Branches` to match the new tab labels). Clicking the tab dispatches the new `git_graph::ToggleFocus` action, which calls `open_or_reuse_graph` to focus the existing GitGraph workspace item (or open a new one) in the editor area. Re-clicking the already-active tab re-dispatches ToggleFocus (Pi round-1 required fix — the early-return in set_active_tab used to swallow re-clicks). The inline 'Open Git Graph' IconButton previously rendered next to the Undo button in `render_previous_commit` is removed. The old `git_graph::Open` action is kept as a back-compat path (still calls open_or_reuse_graph; no behavioral change for existing callers). US-022 will: (a) replace the placeholder tab body with inline rendering of the GitGraph item, (b) add tab-state persistence, (c) add the 'GitGraph closed -> fall back to Changes' fallback. Verification: commits 5ebbb72e40 (feat) + 2a6ef3ab40 (Pi review fix). cargo check -p git_ui clean in 2.73s. cargo check -p zed clean in 9m 16s (after installing cmake 3.25.1 + libasound2 in the sandbox; both were missing system deps unrelated to this change). Pi review: round 1 had 1 required fix + 2 optional improvements; round 2: 'Required fixes: None from static review.'"
     },
     {
       "id": "US-022",
