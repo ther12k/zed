@@ -365,7 +365,19 @@ When viewing files with changes, Zed displays diff hunks that can be expanded or
 
 ## Git Graph
 
-Zed's Git Graph tab visualises a repository's commit history as a directed graph with lane-routed branches, a per-commit changed-files panel, and a context menu for safe, read-only commit operations. Open it from the project panel or via the file history view.
+Zed's Git Graph tab visualises a repository's commit history as a directed graph with lane-routed branches, a per-commit changed-files panel, and a context menu for safe, read-only commit operations.
+
+### How to Open
+
+Since **v0.5.0-alpha**, the Git Graph is opened as the **Git Graph** tab inside the Source Control panel:
+
+1. Click the Source Control icon in the bottom-left status bar (or run {#action git::Panel}).
+2. The Source Control panel opens with three tabs at the top: **Changes**, **Branches**, **Git Graph**.
+3. Click the **Git Graph** tab (or run {#action git_graph::ToggleFocus} — not bound to a key by default, but invokable from the command palette).
+
+The Git Graph tab uses the dedicated `assets/icons/git_graph.svg` icon (monochrome, currentColor) so it is visually distinct from the generic branch glyph used by other branch-related UI.
+
+> **Removed in v0.5.0-alpha:** the bottom-left status-bar entry point for the Git Graph was removed in favour of the Source Control panel tab. The {#action git_graph::Open} action is kept as a back-compat alias and still opens the Git Graph view.
 
 ### Context Menu Actions
 

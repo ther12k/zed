@@ -62,8 +62,8 @@
         "mdbook not run; manual fence/H2 count validates markdown structure"
       ],
       "priority": 24,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Rewrote 'How to Open' subsection under '## Git Graph' to document the new entry-point: Source Control panel → Git Graph tab. Added a v0.5.0-alpha callout, listed the 3-tab order (Changes / Branches / Git Graph), referenced the assets/icons/git_graph.svg icon, and noted the removal of the bottom-left status-bar entry plus the back-compat git_graph::Open alias. Did not add a row to the Action Reference table for git_graph::ToggleFocus because there is no default keybinding for it in any of assets/keymaps/default-{linux,macos,windows}.json (only the FocusNext/PreviousTabStop keybindings are bound). Documented this fact inline in step 3 of 'How to Open' instead. Verification: mdbook not run (per AC); manual structure check — 7 fence pairs (all even), 17 H2, 26 H3, 7 H4, frontmatter present, 0 new external image links added (the 6 pre-existing external links are all text links to GitHub/GitLab/Bitbucket/etc and git-scm.com, unchanged from the prior v0.4 doc)."
     }
   ]
 }
