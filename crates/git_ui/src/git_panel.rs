@@ -5436,7 +5436,6 @@ impl GitPanel {
         if self.active_tab == tab && !matches!(tab, GitPanelTab::GitGraph) {
             return;
         }
-        let was_git_graph_reactivation = self.active_tab == tab && tab == GitPanelTab::GitGraph;
         self.active_tab = tab;
         match tab {
             GitPanelTab::Branches => {
@@ -5474,14 +5473,15 @@ impl GitPanel {
                     });
                     self.git_graph_entity = Some(entity);
                 }
-                self.focus_handle.focus(window, cx);
+                if let Some(entity) = self.git_graph_entity.as_ref() {
+                    let focus_handle = entity.read(cx).focus_handle(cx);
+                    focus_handle.focus(window, cx);
+                } else {
+                    self.focus_handle.focus(window, cx);
+                }
             }
         }
         cx.notify();
-        // was_git_graph_reactivation: deliberately fire `cx.notify`
-        // anyway so the panel re-renders with the (possibly new)
-        // Entity. No dispatch happens, so no recursion.
-        let _ = was_git_graph_reactivation;
     }
 
     fn preload_commit_history(&mut self, cx: &mut Context<Self>) {
