@@ -121,8 +121,12 @@ actions!(
         CollapseSelectedEntry,
         /// Activates the Changes tab.
         ActivateChangesTab,
-        /// Activates the History tab.
-        ActivateHistoryTab,
+        /// Activates the Branches tab (renamed from `ActivateHistoryTab`
+        /// in Phase 5 US-021 to match the new tab label).
+        ActivateBranchesTab,
+        /// Activates the Git Graph tab (added in Phase 5 US-021).
+        /// Selecting this tab focuses the Git Graph workspace item.
+        ActivateGitGraphTab,
     ]
 );
 
@@ -283,7 +287,13 @@ struct SerializedGitPanel {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum GitPanelTab {
     Changes,
-    History,
+    /// Renamed from `History` in Phase 5 US-021 to match the
+    /// VS Code-style Source Control tab labels
+    /// ("Changes", "Branches", "Git Graph").
+    Branches,
+    /// Added in Phase 5 US-021. Activating this tab focuses
+    /// the Git Graph workspace item in the editor area.
+    GitGraph,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
@@ -1034,7 +1044,7 @@ impl GitPanel {
         if !self.focus_handle.contains_focused(window, cx) {
             cx.emit(Event::Focus);
         }
-        if self.active_tab == GitPanelTab::History && self.focused_history_entry.is_some() {
+        if self.active_tab == GitPanelTab::Branches && self.focused_history_entry.is_some() {
             self.history_keyboard_nav = true;
             cx.notify();
         }
@@ -1136,7 +1146,7 @@ impl GitPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_tab == GitPanelTab::History {
+        if self.active_tab == GitPanelTab::Branches {
             self.select_previous_history_entry(cx);
             return;
         }
@@ -1202,7 +1212,7 @@ impl GitPanel {
     }
 
     fn select_next(&mut self, _: &menu::SelectNext, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab == GitPanelTab::History {
+        if self.active_tab == GitPanelTab::Branches {
             self.select_next_history_entry(cx);
             return;
         }
@@ -1330,7 +1340,7 @@ impl GitPanel {
     }
 
     fn open_diff(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab == GitPanelTab::History {
+        if self.active_tab == GitPanelTab::Branches {
             self.open_selected_history_commit(window, cx);
             return;
         }
@@ -3619,7 +3629,7 @@ impl GitPanel {
         let handle = cx.entity().downgrade();
         self.reopen_commit_buffer(window, cx);
         self.preload_commit_history(cx);
-        if self.active_tab == GitPanelTab::History {
+        if self.active_tab == GitPanelTab::Branches {
             self.load_commit_history(cx);
         }
         self.update_visible_entries_task = cx.spawn_in(window, async move |_, cx| {
@@ -5064,21 +5074,14 @@ impl GitPanel {
                                         }),
                                     ),
                             )
-                        })
-                        .child(
-                            IconButton::new("git-graph-button", IconName::GitGraph)
-                                .icon_size(IconSize::Small)
-                                .tooltip(|_window, cx| {
-                                    Tooltip::for_action(
-                                        "Open Git Graph",
-                                        &crate::git_graph::Open,
-                                        cx,
-                                    )
-                                })
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(crate::git_graph::Open.boxed_clone(), cx)
-                                }),
-                        ),
+                        }),
+                        // Phase 5 US-021: the "Open Git Graph" icon
+                        // button previously rendered next to Undo is
+                        // removed. Git Graph is now opened from the
+                        // third tab in the Source Control panel
+                        // (render_tab_bar -> "Git Graph" tab) or via
+                        // the `git_graph::ToggleFocus` action from
+                        // the command palette / keybinding.
                 ),
         )
     }
@@ -5141,13 +5144,69 @@ impl GitPanel {
             ))
             .child(Divider::vertical().color(ui::DividerColor::BorderFaded))
             .child(tab(
-                ElementId::Name("history-tab".into()),
-                active_tab != GitPanelTab::Changes,
+                ElementId::Name("branches-tab".into()),
+                active_tab == GitPanelTab::Branches,
                 false,
-                "History".into(),
-                GitPanelTab::History,
-                ActivateHistoryTab.boxed_clone(),
+                "Branches".into(),
+                GitPanelTab::Branches,
+                ActivateBranchesTab.boxed_clone(),
             ))
+            .child(Divider::vertical().color(ui::DividerColor::BorderFaded))
+            // Phase 5 US-021: third tab in the Source Control panel.
+            // Clicking it focuses the Git Graph workspace item via
+            // the `git_graph::ToggleFocus` action (which the panel
+            // re-dispatches from the activate handler below). The tab
+            // shows a muted label to match the existing Changes /
+            // Branches styling.
+            .child(tab(
+                ElementId::Name("git-graph-tab".into()),
+                active_tab == GitPanelTab::GitGraph,
+                false,
+                "Git Graph".into(),
+                GitPanelTab::GitGraph,
+                ActivateGitGraphTab.boxed_clone(),
+            ))
+    }
+
+    /// Render the Git Graph tab body.
+    ///
+    /// Phase 5 US-021: the body is a thin launchpad. Activating the
+    /// tab (via click or `ActivateGitGraphTab`) switches
+    /// `active_tab` to `GitPanelTab::GitGraph` AND dispatches
+    /// `git_graph::ToggleFocus` (handled in `set_active_tab`) so a
+    /// `GitGraph` workspace item exists in the editor area and is
+    /// focused. The actual `GitGraph` view renders as a regular
+    /// workspace item, matching the pre-existing `git_graph::Open`
+    /// flow.
+    ///
+    /// US-022 will replace this body with inline rendering of the
+    /// `GitGraph` item inside the panel area, and add tab-state
+    /// persistence + fallback behavior.
+    fn render_git_graph_tab(&self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .flex_1()
+            .size_full()
+            .overflow_hidden()
+            .justify_center()
+            .items_center()
+            .gap_2()
+            .py_4()
+            .child(
+                Icon::new(IconName::GitGraph)
+                    .size(IconSize::XLarge)
+                    .color(Color::Muted),
+            )
+            .child(
+                Label::new("Git Graph")
+                    .size(LabelSize::Large)
+                    .color(Color::Muted),
+            )
+            .child(
+                Label::new("Opened in the editor area — close it to fall back to Changes.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
     }
 
     fn render_history_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5249,13 +5308,25 @@ impl GitPanel {
         self.set_active_tab(GitPanelTab::Changes, window, cx);
     }
 
-    fn activate_history_tab(
+    fn activate_branches_tab(
         &mut self,
-        _: &ActivateHistoryTab,
+        _: &ActivateBranchesTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_active_tab(GitPanelTab::History, window, cx);
+        self.set_active_tab(GitPanelTab::Branches, window, cx);
+    }
+
+    /// Phase 5 US-021: activate the Git Graph tab. Switches the
+    /// panel tab and re-dispatches `git_graph::ToggleFocus` so a
+    /// `GitGraph` workspace item exists in the editor area.
+    fn activate_git_graph_tab(
+        &mut self,
+        _: &ActivateGitGraphTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_active_tab(GitPanelTab::GitGraph, window, cx);
     }
 
     fn set_active_tab(&mut self, tab: GitPanelTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -5264,7 +5335,7 @@ impl GitPanel {
         }
         self.active_tab = tab;
         match tab {
-            GitPanelTab::History => {
+            GitPanelTab::Branches => {
                 self.focus_handle.focus(window, cx);
                 self.load_commit_history(cx);
                 self.focused_history_entry = Some(0);
@@ -5274,6 +5345,15 @@ impl GitPanel {
                 self.commit_history_shas.take();
                 self.focused_history_entry = None;
                 self._repo_subscriptions.clear();
+            }
+            // Phase 5 US-021: switching to the Git Graph tab focuses
+            // the panel and dispatches `git_graph::ToggleFocus`. The
+            // action handler in `git_graph::init` calls
+            // `open_or_reuse_graph`, which focuses the existing
+            // GitGraph item or opens a new one in the editor area.
+            GitPanelTab::GitGraph => {
+                self.focus_handle.focus(window, cx);
+                cx.dispatch_action(&crate::git_graph::ToggleFocus);
             }
         }
         cx.notify();
@@ -5309,7 +5389,7 @@ impl GitPanel {
                 active_repository,
                 |this, _repo, event, cx| {
                     if let RepositoryEvent::GraphEvent(_, _) = event {
-                        if this.active_tab == GitPanelTab::History {
+                        if this.active_tab == GitPanelTab::Branches {
                             this.fetch_commit_history_shas(cx);
                         }
                     }
@@ -6791,7 +6871,8 @@ impl Render for GitPanel {
             .on_action(cx.listener(Self::decrease_font_size))
             .on_action(cx.listener(Self::reset_font_size))
             .on_action(cx.listener(Self::activate_changes_tab))
-            .on_action(cx.listener(Self::activate_history_tab))
+            .on_action(cx.listener(Self::activate_branches_tab))
+            .on_action(cx.listener(Self::activate_git_graph_tab))
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().colors().panel_background)
@@ -6827,7 +6908,8 @@ impl Render for GitPanel {
                             .when(!self.amend_pending, |this| {
                                 this.children(self.render_previous_commit(window, cx))
                             }),
-                        GitPanelTab::History => this.child(self.render_history_tab(window, cx)),
+                        GitPanelTab::Branches => this.child(self.render_history_tab(window, cx)),
+                        GitPanelTab::GitGraph => this.child(self.render_git_graph_tab(window, cx)),
                     })
                     .into_any_element(),
             )

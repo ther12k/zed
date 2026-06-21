@@ -777,6 +777,12 @@ actions!(
     [
         /// Opens the Git Graph Tab.
         Open,
+        /// Toggles focus on the Git Graph view. Re-bound in Phase 5
+        /// (US-021) to focus the Git Graph tab in the Source Control
+        /// panel; before that it was equivalent to `Open`.
+        /// Activating this action is the canonical way to bring the
+        /// Git Graph into focus from the command palette or a keybinding.
+        ToggleFocus,
         /// Copies the SHA of the selected commit to the clipboard.
         CopyCommitSha,
         /// Copies the abbreviated (typically 7-char) SHA of the
@@ -1384,6 +1390,41 @@ pub fn init(cx: &mut App) {
                     div.on_action({
                         let workspace = workspace.clone();
                         move |_: &Open, window, cx| {
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    let Some(repo) =
+                                        workspace.project().read(cx).active_repository(cx)
+                                    else {
+                                        return;
+                                    };
+                                    let selected_repo_id = repo.read(cx).id;
+
+                                    let git_store =
+                                        workspace.project().read(cx).git_store().clone();
+                                    open_or_reuse_graph(
+                                        workspace,
+                                        selected_repo_id,
+                                        git_store,
+                                        LogSource::All,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                        }
+                    })
+                    // Phase 5 US-021: `git_graph::ToggleFocus` is the
+                    // canonical entry-point for the Git Graph view from
+                    // the command palette. For now it re-uses the
+                    // `open_or_reuse_graph` helper — same effect as
+                    // `Open`. US-022 will refactor this to focus the
+                    // Git Graph tab inside the Source Control panel
+                    // (rather than adding a workspace item) once the
+                    // panel-tab rendering lands.
+                    .on_action({
+                        let workspace = workspace.clone();
+                        move |_: &ToggleFocus, window, cx| {
                             workspace
                                 .update(cx, |workspace, cx| {
                                     let Some(repo) =
