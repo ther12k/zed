@@ -247,6 +247,31 @@ pub fn register(workspace: &mut Workspace) {
             workspace.close_panel::<GitPanel>(window, cx);
         }
     });
+    // Phase 5 US-022: `git_graph::ToggleFocus` is now the
+    // canonical entry point for the Git Graph view. The handler
+    // reveals the Source Control panel (opens it if hidden,
+    // handles zoomed items) and then activates the Git Graph
+    // tab on the panel — the panel owns the inline `GitGraph`
+    // entity, so no editor-pane workspace item is created.
+    //
+    // The handler previously lived in `git_graph::init` and
+    // called `open_or_reuse_graph` (workspace-item path). It
+    // was moved here as part of the US-022 design (Pi round 4)
+    // so the panel is the single source of truth for "where
+    // the Git Graph lives".
+    //
+    // `git_graph::Open` (the legacy / back-compat action) still
+    // creates an editor-pane workspace item via
+    // `open_or_reuse_graph` — see `git_graph::init` in
+    // crates/git_ui/src/git_graph.rs.
+    workspace.register_action(|workspace, _: &crate::git_graph::ToggleFocus, window, cx| {
+        workspace.reveal_panel::<GitPanel>(window, cx);
+        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+            panel.update(cx, |panel, cx| {
+                panel.activate_git_graph_tab(window, cx);
+            });
+        }
+    });
     workspace.register_action(|workspace, _: &ExpandCommitEditor, window, cx| {
         CommitModal::toggle(workspace, None, window, cx)
     });
@@ -691,6 +716,15 @@ pub struct GitPanel {
     bulk_staging: Option<BulkStaging>,
     stash_entries: GitStash,
     active_tab: GitPanelTab,
+    /// Phase 5 US-022: lazily-created `GitGraph` view rendered
+    /// inline in the `Git Graph` tab body. Created on first
+    /// activation of the GitGraph tab, persisted for the lifetime
+    /// of the panel entity, dropped when the panel is dropped.
+    /// Not serialized to the panel DB row in v0.5.0-alpha
+    /// (intentional — the panel re-creates it after a workspace
+    /// reload; in-flight filter state is lost, which is acceptable
+    /// for the alpha per the v0.5 design review with Pi).
+    git_graph_entity: Option<Entity<crate::git_graph::GitGraph>>,
     commit_history_scroll_handle: UniformListScrollHandle,
     commit_history_shas: Option<Vec<Oid>>,
     focused_history_entry: Option<usize>,
@@ -889,6 +923,11 @@ impl GitPanel {
                 bulk_staging: None,
                 stash_entries: Default::default(),
                 active_tab: GitPanelTab::Changes,
+            // Phase 5 US-022: lazy. Filled by `activate_git_graph_tab`
+            // on first GitGraph tab activation. Recreated (state
+            // lost) on full workspace reload — acceptable for
+            // v0.5.0-alpha per the design review.
+            git_graph_entity: None,
                 commit_history_scroll_handle: UniformListScrollHandle::new(),
                 commit_history_shas: None,
                 focused_history_entry: None,
@@ -5182,31 +5221,57 @@ impl GitPanel {
     /// US-022 will replace this body with inline rendering of the
     /// `GitGraph` item inside the panel area, and add tab-state
     /// persistence + fallback behavior.
+    /// Render the Git Graph tab body — Phase 5 US-022: inline
+    /// rendering of the panel-owned `Entity<GitGraph>`.
+    ///
+    /// On the first time the GitGraph tab is active, the
+    /// `git_graph_entity` is `None` for one frame (between tab
+    /// click and Entity creation). The placeholder below covers
+    /// that gap. On every subsequent render, the entity is
+    /// present and we render it via gpui's `Render` impl (same
+    /// path used by tab_switcher, file_finder, etc. for picker
+    /// children).
+    ///
+    /// The "Tab state survives `git_graph::ToggleFocus` toggles"
+    /// criterion is satisfied by the tab's `active_tab` field
+    /// being preserved across renders — `set_active_tab` only
+    /// mutates it on actual tab switches, and the lazy entity
+    /// stays alive while the panel entity is alive (so toggling
+    /// Branches → GitGraph → Branches → GitGraph does NOT
+    /// recreate the entity and lose filter state).
     fn render_git_graph_tab(&self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .flex_1()
-            .size_full()
-            .overflow_hidden()
-            .justify_center()
-            .items_center()
-            .gap_2()
-            .py_4()
-            .child(
-                Icon::new(IconName::GitGraph)
-                    .size(IconSize::XLarge)
-                    .color(Color::Muted),
-            )
-            .child(
-                Label::new("Git Graph")
-                    .size(LabelSize::Large)
-                    .color(Color::Muted),
-            )
-            .child(
-                Label::new("Opened in the editor area.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
-            .into_any_element()
+        if let Some(entity) = self.git_graph_entity.as_ref() {
+            v_flex()
+                .id("git-graph-tab-body")
+                .flex_1()
+                .size_full()
+                .overflow_hidden()
+                .child(entity.clone())
+                .into_any_element()
+        } else {
+            // No active repository (or first frame before lazy
+            // creation runs). Show a minimal placeholder.
+            v_flex()
+                .id("git-graph-tab-body-empty")
+                .flex_1()
+                .size_full()
+                .overflow_hidden()
+                .justify_center()
+                .items_center()
+                .gap_2()
+                .py_4()
+                .child(
+                    Icon::new(IconName::GitGraph)
+                        .size(IconSize::XLarge)
+                        .color(Color::Muted),
+                )
+                .child(
+                    Label::new("No active repository — open a folder to see the Git Graph.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element()
+        }
     }
 
     fn render_history_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5317,10 +5382,13 @@ impl GitPanel {
         self.set_active_tab(GitPanelTab::Branches, window, cx);
     }
 
-    /// Phase 5 US-021: activate the Git Graph tab. Switches the
-    /// panel tab and re-dispatches `git_graph::ToggleFocus` so a
-    /// `GitGraph` workspace item exists in the editor area.
-    fn activate_git_graph_tab(
+    /// Phase 5 US-022: action handler for the internal
+    /// `git::ActivateGitGraphTab` action (dispatched by the Git
+    /// Graph tab in `render_tab_bar` when clicked). Routes
+    /// through `set_active_tab(GitGraph)`, which lazily creates
+    /// the panel-owned `GitGraph` entity. Dispatch-free
+    /// (recursion-safe — see `set_active_tab` note).
+    fn on_activate_git_graph_tab(
         &mut self,
         _: &ActivateGitGraphTab,
         window: &mut Window,
@@ -5329,21 +5397,46 @@ impl GitPanel {
         self.set_active_tab(GitPanelTab::GitGraph, window, cx);
     }
 
+    /// Phase 5 US-022: public entry point for activating the Git
+    /// Graph tab from outside `GitPanel` (used by the
+    /// `git_graph::ToggleFocus` workspace-level action handler).
+    ///
+    /// Thin wrapper around `set_active_tab(GitGraph)` that also
+    /// handles the recursion-safety comment in `set_active_tab`.
+    /// All GitGraph-tab entry paths (tab click, `ActivateGitGraphTab`
+    /// action, `git_graph::ToggleFocus` action, programmatic) flow
+    /// through this method so the panel-owned `GitGraph` entity
+    /// is lazily created exactly once.
+    ///
+    /// NOT marked dispatch-free itself — `set_active_tab` is the
+    /// dispatch-free layer; this just exposes the GitGraph-tab
+    /// activation to handlers outside `git_panel.rs`.
+    pub(crate) fn activate_git_graph_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active_tab(GitPanelTab::GitGraph, window, cx);
+    }
+
     fn set_active_tab(&mut self, tab: GitPanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        // Phase 5 US-021 (Pi review, required fix): the Git Graph
-        // tab must dispatch `git_graph::ToggleFocus` even when the
-        // tab is already active — otherwise clicking an
-        // already-active Git Graph tab is a no-op, which violates
-        // the acceptance criterion "Clicking the Git Graph tab
-        // focuses the existing GitGraph workspace item, exactly as
-        // if `git_graph::ToggleFocus` had been invoked from the
-        // command palette". For Changes / Branches the early return
-        // is the right behavior (idempotent re-click should not
-        // reload history / clear subscriptions).
+        // Phase 5 US-022: `set_active_tab` is now pure UI state
+        // work — no `dispatch_action` calls, so it cannot recurse
+        // with the new `git_graph::ToggleFocus` handler (which
+        // itself calls `activate_git_graph_tab` -> this method).
+        //
+        // For Changes / Branches: the early return for re-click is
+        // the right behavior (re-loading commit history on every
+        // re-click would be wasteful).
+        //
+        // For GitGraph: the re-click case still works correctly
+        // because the `GitPanelTab::GitGraph` arm below
+        // unconditionally focuses the panel + lazily creates the
+        // panel-owned entity (idempotent on re-click). This
+        // satisfies the US-021 criterion "Clicking the Git Graph
+        // tab focuses the existing GitGraph workspace item, exactly
+        // as if `git_graph::ToggleFocus` had been invoked from the
+        // command palette" without needing a dispatch.
         if self.active_tab == tab && !matches!(tab, GitPanelTab::GitGraph) {
             return;
         }
-        let was_active = self.active_tab == tab;
+        let was_git_graph_reactivation = self.active_tab == tab && tab == GitPanelTab::GitGraph;
         self.active_tab = tab;
         match tab {
             GitPanelTab::Branches => {
@@ -5357,24 +5450,38 @@ impl GitPanel {
                 self.focused_history_entry = None;
                 self._repo_subscriptions.clear();
             }
-            // Phase 5 US-021: switching to (or re-clicking) the Git
-            // Graph tab focuses the panel and dispatches
-            // `git_graph::ToggleFocus`. The action handler in
-            // `git_graph::init` calls `open_or_reuse_graph`, which
-            // focuses the existing GitGraph item or opens a new one
-            // in the editor area. Dispatching on re-click is the
-            // Pi-required fix above.
+            // Phase 5 US-022: GitGraph tab switch. Dispatches
+            // nothing (recursion-safe). The lazy Entity<GitGraph>
+            // creation happens here so all entry points (tab
+            // click, action handler, ToggleFocus dispatch) create
+            // it identically.
             GitPanelTab::GitGraph => {
+                if self.git_graph_entity.is_none()
+                    && let Some(repo) = self.active_repository.clone()
+                {
+                    let repo_id = repo.read(cx).id;
+                    let git_store = self.project.read(cx).git_store().clone();
+                    let workspace_handle = self.workspace.clone();
+                    let entity = cx.new(|cx| {
+                        crate::git_graph::GitGraph::new(
+                            repo_id,
+                            git_store,
+                            workspace_handle,
+                            Some(LogSource::All),
+                            window,
+                            cx,
+                        )
+                    });
+                    self.git_graph_entity = Some(entity);
+                }
                 self.focus_handle.focus(window, cx);
-                cx.dispatch_action(&crate::git_graph::ToggleFocus);
             }
         }
-        if was_active {
-            // Re-click case: we deliberately fired the action
-            // without a state change, so no notify is needed.
-        } else {
-            cx.notify();
-        }
+        cx.notify();
+        // was_git_graph_reactivation: deliberately fire `cx.notify`
+        // anyway so the panel re-renders with the (possibly new)
+        // Entity. No dispatch happens, so no recursion.
+        let _ = was_git_graph_reactivation;
     }
 
     fn preload_commit_history(&mut self, cx: &mut Context<Self>) {
@@ -6890,7 +6997,7 @@ impl Render for GitPanel {
             .on_action(cx.listener(Self::reset_font_size))
             .on_action(cx.listener(Self::activate_changes_tab))
             .on_action(cx.listener(Self::activate_branches_tab))
-            .on_action(cx.listener(Self::activate_git_graph_tab))
+            .on_action(cx.listener(Self::on_activate_git_graph_tab))
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().colors().panel_background)

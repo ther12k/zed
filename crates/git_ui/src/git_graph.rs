@@ -1414,41 +1414,17 @@ pub fn init(cx: &mut App) {
                                 .ok();
                         }
                     })
-                    // Phase 5 US-021: `git_graph::ToggleFocus` is the
-                    // canonical entry-point for the Git Graph view from
-                    // the command palette. For now it re-uses the
-                    // `open_or_reuse_graph` helper — same effect as
-                    // `Open`. US-022 will refactor this to focus the
-                    // Git Graph tab inside the Source Control panel
-                    // (rather than adding a workspace item) once the
-                    // panel-tab rendering lands.
-                    .on_action({
-                        let workspace = workspace.clone();
-                        move |_: &ToggleFocus, window, cx| {
-                            workspace
-                                .update(cx, |workspace, cx| {
-                                    let Some(repo) =
-                                        workspace.project().read(cx).active_repository(cx)
-                                    else {
-                                        return;
-                                    };
-                                    let selected_repo_id = repo.read(cx).id;
-
-                                    let git_store =
-                                        workspace.project().read(cx).git_store().clone();
-                                    open_or_reuse_graph(
-                                        workspace,
-                                        selected_repo_id,
-                                        git_store,
-                                        LogSource::All,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .ok();
-                        }
-                    })
+                    // NOTE: `git_graph::ToggleFocus` was registered
+                    // here in US-021 (Round 1). In US-022 the
+                    // handler was moved to `git_panel::register`
+                    // (which calls `workspace.reveal_panel::<GitPanel>`
+                    // + `panel.activate_git_graph_tab`) so the
+                    // command palette / keybinding path targets
+                    // the panel-tab, not an editor-pane workspace
+                    // item. Keeping a duplicate handler here would
+                    // create TWO `GitGraph` instances per
+                    // ToggleFocus invocation (one in panel, one in
+                    // pane), defeating the inline-render design.
                     .on_action(move |action: &OpenAtCommit, window, cx| {
                         let sha = action.sha.clone();
                         workspace
