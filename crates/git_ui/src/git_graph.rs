@@ -1458,28 +1458,31 @@ pub fn init(cx: &mut App) {
                         .ok();
                 }
             })
-            .on_action(move |action: &OpenAtCommit, window, cx| {
-                let sha = action.sha.clone();
-                workspace
-                    .update(cx, |workspace, cx| {
-                        let Some(repo) = workspace.project().read(cx).active_repository(cx)
-                        else {
-                            return;
-                        };
-                        let selected_repo_id = repo.read(cx).id;
+            .on_action({
+                let workspace = workspace.weak_handle();
+                move |action: &OpenAtCommit, window, cx| {
+                    let sha = action.sha.clone();
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            let Some(repo) = workspace.project().read(cx).active_repository(cx)
+                            else {
+                                return;
+                            };
+                            let selected_repo_id = repo.read(cx).id;
 
-                        let git_store = workspace.project().read(cx).git_store().clone();
-                        open_or_reuse_graph(
-                            workspace,
-                            selected_repo_id,
-                            git_store,
-                            LogSource::All,
-                            Some(sha),
-                            window,
-                            cx,
-                        );
-                    })
-                    .ok();
+                            let git_store = workspace.project().read(cx).git_store().clone();
+                            open_or_reuse_graph(
+                                workspace,
+                                selected_repo_id,
+                                git_store,
+                                LogSource::All,
+                                Some(sha),
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
             })
         });
     })

@@ -371,14 +371,14 @@ Zed's Git Graph tab visualises a repository's commit history as a directed graph
 
 Since **v0.6.0**, the Git Graph view is split into two distinct surfaces, matching the VS Code GitLens / Git Graph extension layout:
 
-1. The **Source Control** sidebar (left-docked Git Panel, default 400px wide) shows the commit list and entry-points. It has four tabs at the top: **Changes**, **Branches**, **Commits**, **Open Git Graph**.
+1. The **Source Control** sidebar (left-docked Git Panel, default 400px wide) shows the commit list and entry-points. It has three tabs at the top: **Changes**, **Branches**, **Open Git Graph**. (A fourth **Commits** tab is tracked for v0.6.1.)
 2. The **Git Graph visualization** (commit graph with lane-routed branches) opens as a separate **editor-area tab** (workspace item), not inside the sidebar.
 
 To open:
 
 1. Click the **Source Control** icon in the left activity bar (or run {#action git::Panel}). The Source Control panel slides in from the left.
 2. Click the **Open Git Graph** tab (or run {#action git_graph::Open} — not bound to a key by default, but invokable from the command palette). The Git Graph visualization opens as a new tab in the editor area.
-3. Optional: click the **Commits** tab in the sidebar to see a flat list of commits (author + subject) without opening the full graph view.
+3. Keybinding: `ctrl-3` / `cmd-3` activates the **Open Git Graph** tab from anywhere in the panel.
 
 The **Open Git Graph** tab in the sidebar uses the dedicated `assets/icons/git_graph.svg` icon (monochrome, currentColor) so it is visually distinct from the generic branch glyph used by other branch-related UI.
 
