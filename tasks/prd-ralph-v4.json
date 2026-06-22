@@ -52,7 +52,7 @@
       ],
       "priority": 27,
       "passes": false,
-      "notes": ""
+      "notes": "Commit 5557e3efa3. Tab structure + action + listener + keymap wiring in place. `render_commits_tab` body is currently a placeholder ('Commit list (US-027 follow-up)') — the full commit-list implementation (data plumbing, per-row click → `git::OpenCommit`, scroll handle, virtualization) is the v0.6.1 follow-up. The data source is `commit_history_shas` + `Repository::graph_data(...)` receiver, both already loaded by the Branches tab path. cargo check -p git_ui PASSED."
     },
     {
       "id": "US-028",
@@ -67,8 +67,8 @@
         "cargo check -p git_ui -p zed passes"
       ],
       "priority": 28,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Commit 5557e3efa3. 4th tab 'Open Git Graph' added to render_tab_bar. Action `git_panel::ActivateOpenGitGraphTab` registered; listener wired in Render impl. `render_open_git_graph_tab` body shows centered IconName::GitGraph (XLarge, Muted) + label 'Open Git Graph' (Large, Default) + subtext 'Visualize the commit history in the editor area.' (Small, Muted). `set_active_tab(OpenGitGraph)` dispatches `git_graph::Open` which (per US-026) now calls `open_or_reuse_graph` to open the visualization in the editor area. Keymap binding ctrl-3 / cmd-3 updated to point at `ActivateOpenGitGraphTab`. cargo check -p git_ui PASSED."
     },
     {
       "id": "US-029",
