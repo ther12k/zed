@@ -977,7 +977,7 @@
     "bindings": {
       "ctrl-1": "git_panel::ActivateChangesTab",
       "ctrl-2": "git_panel::ActivateBranchesTab",
-      "ctrl-3": "git_panel::ActivateGitGraphTab",
+      "ctrl-3": "git_panel::ActivateOpenGitGraphTab",
     },
   },
   {

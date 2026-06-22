@@ -33,8 +33,8 @@
         "No regression in: existing Changes + Branches tabs; existing `git_graph::Open` legacy path"
       ],
       "priority": 26,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Commit daec67021c. Reverted US-022 inline render. `git_graph::ToggleFocus` handler restored in `git_graph::init` (workspace-item path via `open_or_reuse_graph`). Panel-owned `git_graph_entity` + `create_git_graph_entity` helper + `GitPanelTab::GitGraph` variant + `render_git_graph_tab` + `on_activate_git_graph_tab` + `activate_git_graph_tab` all removed. v0.5 workaround handler in `git_panel::register` removed. cargo check -p git_ui PASSED."
     },
     {
       "id": "US-027",
