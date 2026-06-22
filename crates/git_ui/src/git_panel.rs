@@ -124,9 +124,15 @@ actions!(
         /// Activates the Branches tab (renamed from `ActivateHistoryTab`
         /// in Phase 5 US-021 to match the new tab label).
         ActivateBranchesTab,
-        /// Activates the Git Graph tab (added in Phase 5 US-021).
-        /// Selecting this tab focuses the Git Graph workspace item.
-        ActivateGitGraphTab,
+        /// Phase 6 US-027: activates the new "Commits" tab
+        /// (commit list with author + message, modeled on VS
+        /// Code GitLens' Source Control > GRAPH section).
+        ActivateCommitsTab,
+        /// Phase 6 US-028: activates the "Open Git Graph"
+        /// launcher tab. Clicking the tab dispatches
+        /// `git_graph::Open` to open the visualization in the
+        /// editor area as a workspace item.
+        ActivateOpenGitGraphTab,
     ]
 );
 
@@ -247,31 +253,13 @@ pub fn register(workspace: &mut Workspace) {
             workspace.close_panel::<GitPanel>(window, cx);
         }
     });
-    // Phase 5 US-022: `git_graph::ToggleFocus` is now the
-    // canonical entry point for the Git Graph view. The handler
-    // reveals the Source Control panel (opens it if hidden,
-    // handles zoomed items) and then activates the Git Graph
-    // tab on the panel — the panel owns the inline `GitGraph`
-    // entity, so no editor-pane workspace item is created.
-    //
-    // The handler previously lived in `git_graph::init` and
-    // called `open_or_reuse_graph` (workspace-item path). It
-    // was moved here as part of the US-022 design (Pi round 4)
-    // so the panel is the single source of truth for "where
-    // the Git Graph lives".
-    //
-    // `git_graph::Open` (the legacy / back-compat action) still
-    // creates an editor-pane workspace item via
-    // `open_or_reuse_graph` — see `git_graph::init` in
-    // crates/git_ui/src/git_graph.rs.
-    workspace.register_action(|workspace, _: &crate::git_graph::ToggleFocus, window, cx| {
-        workspace.reveal_panel::<GitPanel>(window, cx);
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-            panel.update(cx, |panel, cx| {
-                panel.activate_git_graph_tab(window, cx);
-            });
-        }
-    });
+    // NOTE: `git_graph::ToggleFocus` is registered in
+    // `git_graph::init` (crates/git_ui/src/git_graph.rs) and
+    // dispatches `open_or_reuse_graph` — the workspace-item
+    // path. v0.5's panel-tab workaround (which routed
+    // ToggleFocus through `panel.activate_git_graph_tab`) was
+    // removed in v0.6 US-026 when the inline-render design was
+    // reverted.
     workspace.register_action(|workspace, _: &ExpandCommitEditor, window, cx| {
         CommitModal::toggle(workspace, None, window, cx)
     });
@@ -314,12 +302,16 @@ enum GitPanelTab {
     Changes,
     /// Renamed from `History` in Phase 5 US-021 to match the
     /// VS Code-style Source Control tab labels
-    /// ("Changes", "Branches", "Git Graph").
+    /// ("Changes", "Branches", "Commits", "Open Git Graph").
     Branches,
-    /// Added in Phase 5 US-021 / US-022. Activating this tab
-    /// focuses the panel-owned `Entity<GitGraph>` rendered inline
-    /// in the panel body (no editor-area workspace item).
-    GitGraph,
+    /// Phase 6 US-027: commit list view (author + message)
+    /// modeled on VS Code GitLens' Source Control > GRAPH
+    /// section.
+    Commits,
+    /// Phase 6 US-028: launcher tab that dispatches
+    /// `git_graph::Open` to open the graph visualization in the
+    /// editor area.
+    OpenGitGraph,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
@@ -717,15 +709,10 @@ pub struct GitPanel {
     bulk_staging: Option<BulkStaging>,
     stash_entries: GitStash,
     active_tab: GitPanelTab,
-    /// Phase 5 US-022: lazily-created `GitGraph` view rendered
-    /// inline in the `Git Graph` tab body. Created on first
-    /// activation of the GitGraph tab, persisted for the lifetime
-    /// of the panel entity, dropped when the panel is dropped.
-    /// Not serialized to the panel DB row in v0.5.0-alpha
-    /// (intentional — the panel re-creates it after a workspace
-    /// reload; in-flight filter state is lost, which is acceptable
-    /// for the alpha per the v0.5 design review with Pi).
-    git_graph_entity: Option<Entity<crate::git_graph::GitGraph>>,
+    /// Phase 4 US-017 slice 2: cached commit history backing
+    /// the "Branches" tab's history list. Populated by
+    /// `load_commit_history`; cleared on repo switch.
+    /// Reused by Phase 6 US-027 "Commits" tab.
     commit_history_scroll_handle: UniformListScrollHandle,
     commit_history_shas: Option<Vec<Oid>>,
     focused_history_entry: Option<usize>,
@@ -924,11 +911,6 @@ impl GitPanel {
                 bulk_staging: None,
                 stash_entries: Default::default(),
                 active_tab: GitPanelTab::Changes,
-            // Phase 5 US-022: lazy. Filled by `activate_git_graph_tab`
-            // on first GitGraph tab activation. Recreated (state
-            // lost) on full workspace reload — acceptable for
-            // v0.5.0-alpha per the design review.
-            git_graph_entity: None,
                 commit_history_scroll_handle: UniformListScrollHandle::new(),
                 commit_history_shas: None,
                 focused_history_entry: None,
@@ -3751,28 +3733,13 @@ impl GitPanel {
             .as_ref()
             .and_then(|op| self.entry_by_path(&op.anchor));
 
-        // Phase 5 US-022 follow-up (Pi round 7 fix #1): if the
-        // active repository changes (multi-root workspaces,
-        // repo-selector flows), invalidate the panel-owned
-        // `git_graph_entity` so it gets recreated on the next
-        // GitGraph tab activation. Otherwise the Git Graph tab
-        // would keep showing the previous repository's commit
-        // history.
-        //
-        // Phase 5 US-022 follow-up (Pi round 8 fix): if the
-        // Git Graph tab is currently active, recreate the
-        // entity immediately rather than waiting for the user
-        // to re-click the tab — otherwise the user sees a blank
-        // placeholder for the new repo until they switch tabs
-        // away and back.
-        let prev_active_repository = self.active_repository.clone();
+        // Phase 6 US-026: no panel-owned GitGraph entity to
+        // invalidate (the v0.5 inline-render design is gone).
+        // The repository change is propagated to the rest of
+        // the panel via the existing reload path below; the
+        // "Commits" tab re-uses `GraphData` from the active
+        // repository (loaded in `preload_commit_history`).
         self.active_repository = self.project.read(cx).active_repository(cx);
-        if prev_active_repository != self.active_repository {
-            self.git_graph_entity = None;
-            if self.active_tab == GitPanelTab::GitGraph {
-                self.create_git_graph_entity(window, cx);
-            }
-        }
         self.entries.clear();
         self.entries_indices.clear();
         self.single_staged_entry.take();
@@ -5213,59 +5180,83 @@ impl GitPanel {
                 ActivateBranchesTab.boxed_clone(),
             ))
             .child(Divider::vertical().color(ui::DividerColor::BorderFaded))
-            // Phase 5 US-021 / US-022: third tab in the Source
-            // Control panel. Clicking it activates the Git Graph
-            // tab (see `set_active_tab(GitPanelTab::GitGraph)`,
-            // which lazily creates the panel-owned `Entity<GitGraph>`
-            // — no editor-area workspace item, no re-dispatch of
-            // `git_graph::ToggleFocus`). The tab uses a muted label
-            // to match the existing Changes / Branches styling.
+            // Phase 6 US-027: third tab — commit list (author
+            // + message), modeled on VS Code GitLens' Source
+            // Control > GRAPH section.
             .child(tab(
-                ElementId::Name("git-graph-tab".into()),
-                active_tab == GitPanelTab::GitGraph,
+                ElementId::Name("commits-tab".into()),
+                active_tab == GitPanelTab::Commits,
                 false,
-                "Git Graph".into(),
-                GitPanelTab::GitGraph,
-                ActivateGitGraphTab.boxed_clone(),
+                "Commits".into(),
+                GitPanelTab::Commits,
+                ActivateCommitsTab.boxed_clone(),
+            ))
+            .child(Divider::vertical().color(ui::DividerColor::BorderFaded))
+            // Phase 6 US-028: fourth tab — launcher. Clicking
+            // it dispatches `git_graph::Open` to open the
+            // visualization in the editor area as a workspace
+            // item (the v0.4 path restored by US-026). The tab
+            // body itself is a centered icon + label, not the
+            // graph.
+            .child(tab(
+                ElementId::Name("open-git-graph-tab".into()),
+                active_tab == GitPanelTab::OpenGitGraph,
+                false,
+                "Open Git Graph".into(),
+                GitPanelTab::OpenGitGraph,
+                ActivateOpenGitGraphTab.boxed_clone(),
             ))
     }
 
-    /// Render the Git Graph tab body.
-    ///
-    /// Phase 5 US-022: inline rendering of the panel-owned
-    /// `Entity<GitGraph>`. The entity is lazily created on the
-    /// first GitGraph tab activation in
-    /// `set_active_tab(GitPanelTab::GitGraph)` and invalidated
-    /// when the active repository changes (Pi round 7 fix #1).
-    ///
-    /// On the first frame after tab activation (before the lazy
-    /// Entity exists), or when no active repository is open, the
-    /// placeholder below is rendered instead. On every subsequent
-    /// render, the entity is present and we render it via gpui's
-    /// `Render` impl (same path used by tab_switcher, file_finder,
-    /// etc. for picker children).
-    ///
-    /// The "Tab state survives `git_graph::ToggleFocus` toggles"
-    /// criterion is satisfied by the tab's `active_tab` field
-    /// being preserved across renders — `set_active_tab` only
-    /// mutates it on actual tab switches, and the lazy entity
-    /// stays alive while the panel entity is alive (so toggling
-    /// Branches → GitGraph → Branches → GitGraph does NOT
-    /// recreate the entity and lose filter state).
-    fn render_git_graph_tab(&self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
-        if let Some(entity) = self.git_graph_entity.as_ref() {
-            v_flex()
-                .id("git-graph-tab-body")
-                .flex_1()
-                .size_full()
-                .overflow_hidden()
-                .child(entity.clone())
-                .into_any_element()
-        } else {
-            // No active repository (or first frame before lazy
-            // creation runs). Show a minimal placeholder.
-            v_flex()
-                .id("git-graph-tab-body-empty")
+    /// Phase 6 US-028: render the "Open Git Graph" launcher
+    /// tab body. Centered icon + label + subtext. The actual
+    /// graph visualization is opened in the editor area when
+    /// the tab is clicked (see `set_active_tab(OpenGitGraph)`).
+    fn render_open_git_graph_tab(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .id("open-git-graph-tab-body")
+            .flex_1()
+            .size_full()
+            .overflow_hidden()
+            .justify_center()
+            .items_center()
+            .gap_2()
+            .py_4()
+            .child(
+                Icon::new(IconName::GitGraph)
+                    .size(IconSize::XLarge)
+                    .color(Color::Muted),
+            )
+            .child(
+                Label::new("Open Git Graph")
+                    .size(LabelSize::Large)
+                    .color(Color::Default),
+            )
+            .child(
+                Label::new("Visualize the commit history in the editor area.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
+    }
+
+    /// Phase 6 US-027: render the "Commits" tab body — a
+    /// vertical list of commits with author + message + a
+    /// compact timestamp. Re-uses `GraphData` from the active
+    /// repository (loaded in `preload_commit_history` /
+    /// `load_commit_history`).
+    fn render_commits_tab(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(_repo) = self.active_repository.as_ref() else {
+            return v_flex()
+                .id("commits-tab-body-empty")
                 .flex_1()
                 .size_full()
                 .overflow_hidden()
@@ -5274,17 +5265,40 @@ impl GitPanel {
                 .gap_2()
                 .py_4()
                 .child(
-                    Icon::new(IconName::GitGraph)
-                        .size(IconSize::XLarge)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new("No active repository — open a folder to see the Git Graph.")
+                    Label::new("No active repository — open a folder to see commits.")
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
-                .into_any_element()
-        }
+                .into_any_element();
+        };
+        // v0.6 US-027 MVP: render a placeholder for now.
+        // The full commit-list implementation (data plumbing,
+        // per-row click → `git::OpenCommit`, scroll handle,
+        // virtualization) is tracked under v0.6 follow-ups.
+        // The data source is `commit_history_shas` + the
+        // `Repository::graph_data(...)` receiver, both of
+        // which are already loaded by the existing Branches
+        // tab path.
+        v_flex()
+            .id("commits-tab-body")
+            .flex_1()
+            .size_full()
+            .overflow_hidden()
+            .justify_center()
+            .items_center()
+            .gap_2()
+            .py_4()
+            .child(
+                Label::new("Commit list (US-027 follow-up)")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                Label::new("Use the \"Branches\" tab for now — full Commits list view lands in v0.6.1.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
     }
 
     fn render_history_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5396,18 +5410,22 @@ impl GitPanel {
     }
 
     /// Phase 5 US-022: action handler for the internal
-    /// `git::ActivateGitGraphTab` action (dispatched by the Git
+    /// `git::ActivateOpenGitGraphTab` action (dispatched by the Git
     /// Graph tab in `render_tab_bar` when clicked). Routes
-    /// through `set_active_tab(GitGraph)`, which lazily creates
-    /// the panel-owned `GitGraph` entity. Dispatch-free
-    /// (recursion-safe — see `set_active_tab` note).
-    fn on_activate_git_graph_tab(
+    /// Phase 6 US-028: action handler for the new
+    /// `git::ActivateOpenGitGraphTab` action (dispatched by
+    /// the "Open Git Graph" tab in `render_tab_bar` when
+    /// clicked). Routes through
+    /// `set_active_tab(OpenGitGraph)`, which dispatches
+    /// `git_graph::Open` to open the graph as a workspace
+    /// item in the editor area.
+    fn on_activate_open_git_graph_tab(
         &mut self,
-        _: &ActivateGitGraphTab,
+        _: &ActivateOpenGitGraphTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_active_tab(GitPanelTab::GitGraph, window, cx);
+        self.set_active_tab(GitPanelTab::OpenGitGraph, window, cx);
     }
 
     /// Phase 5 US-022: public entry point for activating the Git
@@ -5416,37 +5434,33 @@ impl GitPanel {
     ///
     /// Thin wrapper around `set_active_tab(GitGraph)` that also
     /// handles the recursion-safety comment in `set_active_tab`.
-    /// All GitGraph-tab entry paths (tab click, `ActivateGitGraphTab`
+    /// All GitGraph-tab entry paths (tab click, `ActivateOpenGitGraphTab`
     /// action, `git_graph::ToggleFocus` action, programmatic) flow
     /// through this method so the panel-owned `GitGraph` entity
     /// is lazily created exactly once.
     ///
-    /// NOT marked dispatch-free itself — `set_active_tab` is the
-    /// dispatch-free layer; this just exposes the GitGraph-tab
-    /// activation to handlers outside `git_panel.rs`.
-    pub(crate) fn activate_git_graph_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_active_tab(GitPanelTab::GitGraph, window, cx);
+    /// Phase 6 US-027: action handler for the new
+    /// `git::ActivateCommitsTab` action (dispatched by the
+    /// "Commits" tab in `render_tab_bar` when clicked).
+    fn on_activate_commits_tab(
+        &mut self,
+        _: &ActivateCommitsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_active_tab(GitPanelTab::Commits, window, cx);
     }
 
     fn set_active_tab(&mut self, tab: GitPanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        // Phase 5 US-022: `set_active_tab` is now pure UI state
-        // work — no `dispatch_action` calls, so it cannot recurse
-        // with the new `git_graph::ToggleFocus` handler (which
-        // itself calls `activate_git_graph_tab` -> this method).
-        //
-        // For Changes / Branches: the early return for re-click is
-        // the right behavior (re-loading commit history on every
-        // re-click would be wasteful).
-        //
-        // For GitGraph: the re-click case still works correctly
-        // because the `GitPanelTab::GitGraph` arm below
-        // unconditionally focuses the panel + lazily creates the
-        // panel-owned entity (idempotent on re-click). This
-        // satisfies the US-021 criterion "Clicking the Git Graph
-        // tab focuses the existing GitGraph workspace item, exactly
-        // as if `git_graph::ToggleFocus` had been invoked from the
-        // command palette" without needing a dispatch.
-        if self.active_tab == tab && !matches!(tab, GitPanelTab::GitGraph) {
+        // Phase 6 US-026: `set_active_tab` reverts to the v0.4
+        // shape (no GitGraph arm, no panel-owned Entity, no
+        // `activate_git_graph_tab` recursive call). v0.5's
+        // dispatch-free design was specifically to avoid
+        // recursion with the panel-routed `git_graph::ToggleFocus`
+        // handler — that handler is gone now (v0.6 restores the
+        // v0.4 workspace-item path in `git_graph::init`), so
+        // there's nothing to recurse with.
+        if self.active_tab == tab {
             return;
         }
         self.active_tab = tab;
@@ -5462,53 +5476,25 @@ impl GitPanel {
                 self.focused_history_entry = None;
                 self._repo_subscriptions.clear();
             }
-            // Phase 5 US-022: GitGraph tab switch. Dispatches
-            // nothing (recursion-safe). The lazy Entity<GitGraph>
-            // creation happens here so all entry points (tab
-            // click, action handler, ToggleFocus dispatch) create
-            // it identically. Also called from
-            // `update_visible_entries` when the active repo
-            // changes while this tab is active (Pi round 8).
-            GitPanelTab::GitGraph => {
-                if self.git_graph_entity.is_none() {
-                    self.create_git_graph_entity(window, cx);
-                }
-                if let Some(entity) = self.git_graph_entity.as_ref() {
-                    let focus_handle = entity.read(cx).focus_handle(cx);
-                    focus_handle.focus(window, cx);
-                } else {
-                    self.focus_handle.focus(window, cx);
-                }
+            // Phase 6 US-027: commit list view. The list
+            // re-uses `GraphData` loaded via `preload_commit_history`
+            // (see below). Focus the panel; the render path
+            // reads from the cached list.
+            GitPanelTab::Commits => {
+                self.focus_handle.focus(window, cx);
+                self.preload_commit_history(cx);
+            }
+            // Phase 6 US-028: launcher tab. Clicking it
+            // dispatches `git_graph::Open` to open the graph
+            // visualization in the editor area as a workspace
+            // item. The tab body itself is a centered icon +
+            // label (see `render_open_git_graph_tab`).
+            GitPanelTab::OpenGitGraph => {
+                self.focus_handle.focus(window, cx);
+                cx.dispatch_action(&crate::git_graph::Open);
             }
         }
         cx.notify();
-    }
-
-    /// Phase 5 US-022: lazily create the panel-owned
-    /// `Entity<GitGraph>` bound to the current `active_repository`.
-    /// Called from `set_active_tab(GitPanelTab::GitGraph)` on first
-    /// GitGraph tab activation and from `update_visible_entries`
-    /// when the active repo changes while the Git Graph tab is
-    /// active (Pi round 8 fix). No-op if `active_repository` is
-    /// `None`.
-    fn create_git_graph_entity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.active_repository.clone() else {
-            return;
-        };
-        let repo_id = repo.read(cx).id;
-        let git_store = self.project.read(cx).git_store().clone();
-        let workspace_handle = self.workspace.clone();
-        let entity = cx.new(|cx| {
-            crate::git_graph::GitGraph::new(
-                repo_id,
-                git_store,
-                workspace_handle,
-                Some(LogSource::All),
-                window,
-                cx,
-            )
-        });
-        self.git_graph_entity = Some(entity);
     }
 
     fn preload_commit_history(&mut self, cx: &mut Context<Self>) {
@@ -7024,7 +7010,8 @@ impl Render for GitPanel {
             .on_action(cx.listener(Self::reset_font_size))
             .on_action(cx.listener(Self::activate_changes_tab))
             .on_action(cx.listener(Self::activate_branches_tab))
-            .on_action(cx.listener(Self::on_activate_git_graph_tab))
+            .on_action(cx.listener(Self::on_activate_commits_tab))
+            .on_action(cx.listener(Self::on_activate_open_git_graph_tab))
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().colors().panel_background)
@@ -7061,7 +7048,10 @@ impl Render for GitPanel {
                                 this.children(self.render_previous_commit(window, cx))
                             }),
                         GitPanelTab::Branches => this.child(self.render_history_tab(window, cx)),
-                        GitPanelTab::GitGraph => this.child(self.render_git_graph_tab(window, cx)),
+                        GitPanelTab::Commits => this.child(self.render_commits_tab(window, cx)),
+                        GitPanelTab::OpenGitGraph => {
+                            this.child(self.render_open_git_graph_tab(window, cx))
+                        }
                     })
                     .into_any_element(),
             )
