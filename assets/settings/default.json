@@ -944,9 +944,13 @@
     // Whether to show the git panel button in the status bar.
     "button": true,
     // Where to dock the git panel. Can be 'left' or 'right'.
-    "dock": "right",
+    // Phase 6 US-025: default changed from "right" to "left"
+    // to match VS Code's Source Control sidebar position.
+    "dock": "left",
     // Default width of the git panel.
-    "default_width": 360,
+    // Phase 6 US-025: bumped from 360 to 400 to better match
+    // VS Code's Source Control sidebar width.
+    "default_width": 400,
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon

@@ -16,8 +16,8 @@
         "No regression in: existing 3 tabs (Changes, Branches, Git Graph) still render correctly; commit message input still works; staging buttons still work"
       ],
       "priority": 25,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "assets/settings/default.json: git_panel.dock changed from 'right' to 'left'; git_panel.default_width changed from 360 to 400. Matches VS Code's Source Control sidebar position + width."
     },
     {
       "id": "US-026",
