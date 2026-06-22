@@ -1,0 +1,91 @@
+{
+  "version": "0.6.0",
+  "branchName": "v0.6-vscode-parity-redesign",
+  "description": "Phase 6 of the VS Code Git Graph UX parity work. Pivot from v0.5 (inline GitGraph in bottom-panel tab) to a true VS Code layout: Git Panel docked to the LEFT by default (sidebar), commit LIST shown in the panel, Git Graph VISUALIZATION opened as a separate editor-area workspace item. v0.5 history is preserved on the branch; v0.6 supersedes it. Phases 1-5 (v0.1.0 through v0.5.0-alpha) must be merged and tagged before this work begins.",
+  "userStories": [
+    {
+      "id": "US-025",
+      "title": "P6-1: Dock Git Panel to Left by default (VS Code sidebar)",
+      "description": "Change the GitPanel default position from Bottom to Left so it appears as a wide sidebar similar to VS Code's Source Control panel. Default width ~320px to match VS Code. The user can still drag the panel to Right or Bottom via the standard panel-drag UI.",
+      "acceptanceCriteria": [
+        "GitPanel defaults to Position::Left on first launch (not Bottom)",
+        "Panel default width is ~320px (panel_size_default_for_position_left or similar)",
+        "The Source Control icon in the left activity bar (already present) still reveals/toggles the panel",
+        "Panel position can still be changed by the user via drag, and the new position is persisted",
+        "cargo check -p git_ui -p zed passes",
+        "No regression in: existing 3 tabs (Changes, Branches, Git Graph) still render correctly; commit message input still works; staging buttons still work"
+      ],
+      "priority": 25,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-026",
+      "title": "P6-2: Revert US-022 inline render — restore Git Graph as workspace item",
+      "description": "Revert the v0.5 inline-render path: remove the panel-owned `git_graph_entity` field, the `create_git_graph_entity` helper, the `GitPanelTab::GitGraph` arm in `set_active_tab`, and the `render_git_graph_tab` body. Restore the v0.4 behavior: the Git Graph is a workspace item opened in the EDITOR AREA (not the panel). The `git_graph::Open` action (or `git_graph::ToggleFocus` if the panel is hidden) opens the graph as a separate editor tab. The `git_graph::Open` back-compat path stays unchanged.",
+      "acceptanceCriteria": [
+        "crates/git_ui/src/git_panel.rs: `git_graph_entity` field removed, `create_git_graph_entity` removed, `GitPanelTab::GitGraph` removed, `set_active_tab` arm for GitGraph removed, `render_git_graph_tab` removed, `on_activate_git_graph_tab` removed, `activate_git_graph_tab` removed, `render_tab_bar` GitGraph arm removed",
+        "crates/git_ui/src/git_graph.rs: the previous `register` action handler for `git_graph::ToggleFocus` is restored to dispatch `open_or_reuse_graph` (workspace-item path), and the `git_panel::register` workaround from v0.5 is removed",
+        "Opening the Git Graph (via command palette, status-bar-less ToggleFocus, or any future entry-point) creates an editor-area workspace item with the GitGraph view as its content",
+        "Multiple Git Graph invocations re-use the existing item (workspace-item dock behavior, like v0.4)",
+        "The bottom-left status-bar entry-point stays removed (v0.5 was correct on this)",
+        "cargo check -p git_ui -p zed passes",
+        "No regression in: existing Changes + Branches tabs; existing `git_graph::Open` legacy path"
+      ],
+      "priority": 26,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-027",
+      "title": "P6-3: Add 'Commits' tab to Git Panel — author + message list",
+      "description": "Add a new `GitPanelTab::Commits` variant + 4th tab in the Git Panel sidebar. The tab body shows a commit list similar to VS Code GitLens' Source Control > GRAPH section: a scrollable list of commits with author avatar/name (truncated to ~16 chars), commit subject, and a compact timestamp. Clicking a commit row opens the commit diff in the editor area (uses the existing `git::OpenCommitDiff` action / `OpenCommit` workspace item if present, or a new minimal commit-info view if not). The list reuses the existing `GraphData` loader with `LogSource::All` and `LogOrder::DateOrder` — no new data plumbing. The list updates when the active repo changes.",
+      "acceptanceCriteria": [
+        "GitPanelTab enum gains `Commits` variant",
+        "`render_tab_bar` shows 4 tabs in order: Changes, Branches, Commits, [Open Git Graph launcher]",
+        "New keymap bindings: ctrl-4 / cmd-4 → `git_panel::ActivateCommitsTab`",
+        "New action `git_panel::ActivateCommitsTab` registered alongside the existing `ActivateChangesTab` / `ActivateBranchesTab` / `ActivateGitGraphTab` (or its replacement)",
+        "`render_commits_tab` body: vertical list of commits; each row is a h_flex with [avatar][author+timestamp][subject]; on click, dispatch `git::OpenCommit` (or a minimal commit-info view if `git::OpenCommit` does not exist in the Zed repo at this version)",
+        "List reuses `GraphData` from `Repository` — no new fetcher code",
+        "List updates when `update_visible_entries` runs (active repo change triggers reload)",
+        "cargo check -p git_ui -p zed passes"
+      ],
+      "priority": 27,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-028",
+      "title": "P6-4: Add 'Open Git Graph' launcher tab — opens graph as editor-area tab",
+      "description": "Add a 4th-position tab to the Git Panel that, when clicked, dispatches `git_graph::Open` (workspace-item path) to open the Git Graph visualization in the editor area. The tab body itself is minimal: a centered icon + label 'Open Git Graph' + a short blurb. This is the VS Code-equivalent entry-point: the source control sidebar has a launcher, the actual graph opens in the editor.",
+      "acceptanceCriteria": [
+        "`render_tab_bar` shows 4 tabs: Changes, Branches, Commits, Open Git Graph",
+        "The Open Git Graph tab body shows: centered `IconName::GitGraph` (size XLarge, color Muted), label 'Open Git Graph', subtext 'Click to open in editor'",
+        "Clicking the tab (or pressing ctrl-5 / cmd-5) dispatches `git_graph::Open`",
+        "`git_graph::Open` opens the graph as an editor-area workspace item (reuses the v0.4 path restored by US-026)",
+        "The tab is registered with `ActivateOpenGitGraphTab` action (or equivalent)",
+        "cargo check -p git_ui -p zed passes"
+      ],
+      "priority": 28,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-029",
+      "title": "P6-5: Update docs/src/git.md to reflect v0.6 VS Code layout",
+      "description": "Update `docs/src/git.md` Git Graph section to describe the v0.6 layout: left-docked Git Panel sidebar with 4 tabs, Git Graph visualization in the editor area. Replace the v0.5 'Source Control panel → Git Graph tab' wording with 'Source Control sidebar (left dock) → Open Git Graph tab → editor area'. Add a short paragraph explaining the relationship between the Commits list (sidebar) and the Git Graph visualization (editor area).",
+      "acceptanceCriteria": [
+        "`docs/src/git.md` 'How to Open' subsection under `## Git Graph` describes: 4 tabs in the left-docked Git Panel; clicking 'Open Git Graph' opens the visualization in the editor area; the 'Commits' tab is the list view",
+        "No mention of 'inline render' or 'panel-owned Entity' (those are implementation details that v0.6 removes)",
+        "`assets/icons/git_graph.svg` reference stays",
+        "Removal-note about the bottom-left status-bar entry-point stays",
+        "No new external image links added",
+        "Manual structure check (mdbook not run): even fence pairs, reasonable H2/H3 counts",
+        "cargo check -p git_ui -p zed passes (no functional code change, but verify)"
+      ],
+      "priority": 29,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
