@@ -3758,10 +3758,20 @@ impl GitPanel {
         // GitGraph tab activation. Otherwise the Git Graph tab
         // would keep showing the previous repository's commit
         // history.
+        //
+        // Phase 5 US-022 follow-up (Pi round 8 fix): if the
+        // Git Graph tab is currently active, recreate the
+        // entity immediately rather than waiting for the user
+        // to re-click the tab — otherwise the user sees a blank
+        // placeholder for the new repo until they switch tabs
+        // away and back.
         let prev_active_repository = self.active_repository.clone();
         self.active_repository = self.project.read(cx).active_repository(cx);
         if prev_active_repository != self.active_repository {
             self.git_graph_entity = None;
+            if self.active_tab == GitPanelTab::GitGraph {
+                self.create_git_graph_entity(window, cx);
+            }
         }
         self.entries.clear();
         self.entries_indices.clear();
@@ -5203,12 +5213,13 @@ impl GitPanel {
                 ActivateBranchesTab.boxed_clone(),
             ))
             .child(Divider::vertical().color(ui::DividerColor::BorderFaded))
-            // Phase 5 US-021: third tab in the Source Control panel.
-            // Clicking it focuses the Git Graph workspace item via
-            // the `git_graph::ToggleFocus` action (which the panel
-            // re-dispatches from the activate handler below). The tab
-            // shows a muted label to match the existing Changes /
-            // Branches styling.
+            // Phase 5 US-021 / US-022: third tab in the Source
+            // Control panel. Clicking it activates the Git Graph
+            // tab (see `set_active_tab(GitPanelTab::GitGraph)`,
+            // which lazily creates the panel-owned `Entity<GitGraph>`
+            // — no editor-area workspace item, no re-dispatch of
+            // `git_graph::ToggleFocus`). The tab uses a muted label
+            // to match the existing Changes / Branches styling.
             .child(tab(
                 ElementId::Name("git-graph-tab".into()),
                 active_tab == GitPanelTab::GitGraph,
@@ -5455,25 +5466,12 @@ impl GitPanel {
             // nothing (recursion-safe). The lazy Entity<GitGraph>
             // creation happens here so all entry points (tab
             // click, action handler, ToggleFocus dispatch) create
-            // it identically.
+            // it identically. Also called from
+            // `update_visible_entries` when the active repo
+            // changes while this tab is active (Pi round 8).
             GitPanelTab::GitGraph => {
-                if self.git_graph_entity.is_none()
-                    && let Some(repo) = self.active_repository.clone()
-                {
-                    let repo_id = repo.read(cx).id;
-                    let git_store = self.project.read(cx).git_store().clone();
-                    let workspace_handle = self.workspace.clone();
-                    let entity = cx.new(|cx| {
-                        crate::git_graph::GitGraph::new(
-                            repo_id,
-                            git_store,
-                            workspace_handle,
-                            Some(LogSource::All),
-                            window,
-                            cx,
-                        )
-                    });
-                    self.git_graph_entity = Some(entity);
+                if self.git_graph_entity.is_none() {
+                    self.create_git_graph_entity(window, cx);
                 }
                 if let Some(entity) = self.git_graph_entity.as_ref() {
                     let focus_handle = entity.read(cx).focus_handle(cx);
@@ -5484,6 +5482,33 @@ impl GitPanel {
             }
         }
         cx.notify();
+    }
+
+    /// Phase 5 US-022: lazily create the panel-owned
+    /// `Entity<GitGraph>` bound to the current `active_repository`.
+    /// Called from `set_active_tab(GitPanelTab::GitGraph)` on first
+    /// GitGraph tab activation and from `update_visible_entries`
+    /// when the active repo changes while the Git Graph tab is
+    /// active (Pi round 8 fix). No-op if `active_repository` is
+    /// `None`.
+    fn create_git_graph_entity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.active_repository.clone() else {
+            return;
+        };
+        let repo_id = repo.read(cx).id;
+        let git_store = self.project.read(cx).git_store().clone();
+        let workspace_handle = self.workspace.clone();
+        let entity = cx.new(|cx| {
+            crate::git_graph::GitGraph::new(
+                repo_id,
+                git_store,
+                workspace_handle,
+                Some(LogSource::All),
+                window,
+                cx,
+            )
+        });
+        self.git_graph_entity = Some(entity);
     }
 
     fn preload_commit_history(&mut self, cx: &mut Context<Self>) {
