@@ -369,13 +369,18 @@ Zed's Git Graph tab visualises a repository's commit history as a directed graph
 
 ### How to Open
 
-Since **v0.5.0-alpha**, the Git Graph is opened as the **Git Graph** tab inside the Source Control panel:
+Since **v0.6.0**, the Git Graph view is split into two distinct surfaces, matching the VS Code GitLens / Git Graph extension layout:
 
-1. Click the **Source Control** icon in the left sidebar (or run {#action git::Panel}).
-2. The Source Control panel opens with three tabs at the top: **Changes**, **Branches**, **Git Graph**.
-3. Click the **Git Graph** tab (or run {#action git_graph::ToggleFocus} — not bound to a key by default, but invokable from the command palette).
+1. The **Source Control** sidebar (left-docked Git Panel, default 400px wide) shows the commit list and entry-points. It has four tabs at the top: **Changes**, **Branches**, **Commits**, **Open Git Graph**.
+2. The **Git Graph visualization** (commit graph with lane-routed branches) opens as a separate **editor-area tab** (workspace item), not inside the sidebar.
 
-The Git Graph tab uses the dedicated `assets/icons/git_graph.svg` icon (monochrome, currentColor) so it is visually distinct from the generic branch glyph used by other branch-related UI.
+To open:
+
+1. Click the **Source Control** icon in the left activity bar (or run {#action git::Panel}). The Source Control panel slides in from the left.
+2. Click the **Open Git Graph** tab (or run {#action git_graph::Open} — not bound to a key by default, but invokable from the command palette). The Git Graph visualization opens as a new tab in the editor area.
+3. Optional: click the **Commits** tab in the sidebar to see a flat list of commits (author + subject) without opening the full graph view.
+
+The **Open Git Graph** tab in the sidebar uses the dedicated `assets/icons/git_graph.svg` icon (monochrome, currentColor) so it is visually distinct from the generic branch glyph used by other branch-related UI.
 
 > **Removed in v0.5.0-alpha:** the bottom-left status-bar entry point for the Git Graph was removed in favour of the Source Control panel tab. The {#action git_graph::Open} action is kept as a back-compat alias and still opens the Git Graph view.
 

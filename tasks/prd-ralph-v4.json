@@ -84,8 +84,8 @@
         "cargo check -p git_ui -p zed passes (no functional code change, but verify)"
       ],
       "priority": 29,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "docs/src/git.md 'How to Open' updated to describe the v0.6 split layout: Source Control sidebar (left-docked, 4 tabs) + Git Graph visualization (editor-area tab). 4-tab list (Changes, Branches, Commits, Open Git Graph) + the v0.5 bottom-left status-bar removal note both retained."
     }
   ]
 }
