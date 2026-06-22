@@ -15,6 +15,16 @@ workspace = true
 tracy = ["ztracing/tracy"]
 # LEAK_BACKTRACE=1 cargo run --features zed/track-project-leak --profile release-fast
 track-project-leak = ["gpui/leak-detection"]
+default = ["zed-full"]
+zed-full = [
+    "dep:agent",
+    "dep:agent_ui",
+    "dep:agent_servers",
+    "dep:agent_skills",
+    "dep:call",
+    "dep:collab_ui",
+]
+slim = []  # placeholder; livekit_client gate lives in `call` (livekit feature)
 test-support = [
     "gpui/test-support",
     "gpui_platform/screen-capture",
@@ -65,11 +75,11 @@ required-features = ["visual-tests"]
 [dependencies]
 acp_tools.workspace = true
 activity_indicator.workspace = true
-agent.workspace = true
+agent = { workspace = true, optional = true }
 agent-client-protocol.workspace = true
 agent_settings.workspace = true
-agent_skills.workspace = true
-agent_ui = { workspace = true, features = ["audio"] }
+agent_skills = { workspace = true, optional = true }
+agent_ui = { workspace = true, features = ["audio"], optional = true }
 anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
@@ -77,14 +87,14 @@ audio.workspace = true
 auto_update.workspace = true
 auto_update_ui.workspace = true
 breadcrumbs.workspace = true
-call.workspace = true
+call = { workspace = true, optional = true }
 chrono.workspace = true
 channel.workspace = true
 clap.workspace = true
 cli.workspace = true
 client.workspace = true
 codestral.workspace = true
-collab_ui.workspace = true
+collab_ui = { workspace = true, optional = true }
 collections.workspace = true
 command_palette.workspace = true
 component.workspace = true
