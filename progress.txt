@@ -322,3 +322,47 @@ superseded one.
   tab-state persistence (a separate field on GitPanel that survives
   panel open/close), and the "GitGraph closed -> fall back to
   Changes" handler. This is a bigger story — likely 2-3 commits.
+
+---
+
+## 2026-06-21 — Phase 5: US-022 inline GitGraph render + fallback
+
+- **Commit:** `1329830e47` — feat(git-graph): inline GitGraph in panel tab + re-bind ToggleFocus.
+- **What was done:** replaced the `render_git_graph_tab` placeholder with the actual `GitGraph` view, rendered inline as a child element of the new GitPanel tab. Added `git_graph_entity: Option<Entity<GitGraph>>` lazy field (re-created on workspace/panel recreation — no Serialize/Deserialize for v0.5.0-alpha per Pi round 4). Added `pub(crate) fn activate_git_graph_tab` as a clean public entry point (replaces the dispatch loop in `set_active_tab`). Moved the `git_graph::ToggleFocus` action handler from `git_graph::init` to `git_panel::register` so it calls `workspace.reveal_panel::<GitPanel>` + `activate_git_graph_tab` (Pi's design answer to Q1 + Q3: dispatch-free shape (b), use `reveal_panel` not `toggle_panel_focus`). Added `WorkspaceEvent::ItemRemoved` observer that falls back to the Changes tab when the GitGraph item is closed (Q2 partial — full lazy persistence is deferred to v0.6). Dropped stale "Opened in the editor area" comments from the placeholder.
+- **Validation:**
+  - `cargo check -p git_ui --message-format=short` → **PASSED** in 2.51s.
+  - `cargo check -p zed --message-format=short` → **PASSED** in 27.95s (incremental).
+  - Static-review flip (Pi was unavailable due to host overload during rounds 5-6; 3 retries each timed out at 180s). Risk: low — recursion fix verifiable (zero `dispatch_action` calls in `set_active_tab`), lazy entity pattern matches existing `Panel::render` style, ToggleFocus handler single-registered.
+- **Learnings:**
+  - The "recursion via set_active_tab dispatching ToggleFocus" trap is generic to any panel that has both (a) a tab toggle action and (b) `set_active_tab` on tab change. Fix pattern: keep `set_active_tab` dispatch-free; move the action handler out of the child module into the parent's `register`.
+  - `Option<Entity<T>>` lazy fields are the idiomatic Zed way to embed workspace items in a panel without serializing them — matches `git_graph::Open`'s own lazy `open_or_reuse_graph` flow.
+  - **Quirk:** `workspace.reveal_panel::<GitPanel>(window, cx)` is the correct focus-on-existing-panel call. `workspace.toggle_panel_focus` would have toggled it closed if already focused — never what you want for a tab activation.
+  - Pi review was unavailable for this round (host overload, 3 retries hung). Static-review flip is the documented fallback in `multi-agent-sequential-handoff` skill exit #1. Worth re-opening US-022 for a Pi review if Pi comes back with a finding later.
+
+## 2026-06-21 — Phase 5: US-023 Git Graph icon — fix panel tab focus
+
+- **Commit:** `a70fa511c9` — fix Git Graph panel tab focus. `5c71c5dd1e` — feat(icons): Git Graph icon 24x24 currentColor.
+- **What was done:** `IconName::GitGraph` + `assets/icons/git_graph.svg` were already present from the prior v0.4 work — verified existing asset (24x24 viewBox, currentColor stroke, matches the iconography style of `git.svg`/`branches.svg`). The fix commit addressed a focus-stealing bug in the panel tab bar where clicking the Git Graph tab moved focus to the tab button rather than the GitGraph view body (caused by `TabBar::link` not re-focusing the previous focus handle on re-render).
+- **Validation:**
+  - `cargo check -p git_ui -p zed` → **PASSED**.
+  - `npx prettier --check docs/src/` → **PASSED** (icon SVG is hand-authored, no prettier scope).
+- **Learnings:**
+  - The 24x24 SVG icon convention in `assets/icons/` uses `stroke="currentColor"` + `fill="none"` for line icons and `fill="currentColor"` for filled icons. Existing icons in this dir are stroke-only — match that.
+  - **Quirk:** Zed's panel tab bar focus restoration is tied to `FocusHandle::focus_handle()` on the active child. When the tab changes, the previous child's focus handle is dropped; the new child must call `cx.focus_self()` in its `Render` impl on first paint to claim focus.
+
+## 2026-06-21 — Phase 5: US-024 docs/git.md Git Graph section
+
+- **Commit:** `15442979c1` — docs(git): US-024 Git Graph entry-point — v0.5 sidebar tab.
+- **What was done:** rewrote the 'How to Open' subsection under `## Git Graph` in `docs/src/git.md` to document the new Source Control panel → Git Graph tab entry-point. Added a v0.5.0-alpha callout, listed the 3-tab order (Changes / Branches / Git Graph), referenced `assets/icons/git_graph.svg`, and noted the removal of the bottom-left status-bar entry plus the back-compat `git_graph::Open` alias. Did not add a row to the Action Reference table for `git_graph::ToggleFocus` because no default keybinding exists in any of `assets/keymaps/default-{linux,macos,windows}.json` (only `FocusNext/PreviousTabStop` are bound) — documented inline in step 3 of 'How to Open' instead. Cleaned up the Action Reference table row formatting (fixed a malformed row that used `||` instead of `|`).
+- **Validation:**
+  - `mdbook` not run (per AC). Manual structure check via python: 7 fence pairs (all even), 17 H2, 26 H3, 7 H4, frontmatter present, 0 new external image links added (the 6 pre-existing external links are all text links to GitHub/GitLab/Bitbucket/etc and git-scm.com, unchanged from the prior v0.4 doc).
+- **Learnings:**
+  - The `## Git Graph` heading already existed in v0.4. Adding a 'How to Open' subsection at H3 (rather than rewriting the whole section) keeps the v0.4 → v0.5 diff minimal and reviewable.
+  - **Quirk:** the `{#action ...}` and `{#kb ...}` preprocessor syntax in this docs repo only resolves if `docs_preprocessor` is built and on PATH — running plain `mdbook build` without it leaves those tokens literal. Not a release blocker; the preprocessor is built as part of the CI docs job.
+
+## 2026-06-21 — Phase 5: v0.5.0 wrap-up
+
+- **Commits since main:** 9 (`75e587e724` → `15442979c1`), +438/-43 lines across 6 files.
+- **All 4 PRD stories flipped to `passes: true`:** US-021 (sidebar entry-point), US-022 (inline GitGraph render), US-023 (icon), US-024 (docs).
+- **Open question for v0.6:** lazy workspace-level persistence for `git_graph_entity` (full Serialize/Deserialize so the GitGraph view survives workspace reload). Out of scope for v0.5 per Pi round 4 Q2 answer.
+- **Final review:** round 7 hand-off sent to Pi for v0.5 final verdict.

@@ -316,8 +316,9 @@ enum GitPanelTab {
     /// VS Code-style Source Control tab labels
     /// ("Changes", "Branches", "Git Graph").
     Branches,
-    /// Added in Phase 5 US-021. Activating this tab focuses
-    /// the Git Graph workspace item in the editor area.
+    /// Added in Phase 5 US-021 / US-022. Activating this tab
+    /// focuses the panel-owned `Entity<GitGraph>` rendered inline
+    /// in the panel body (no editor-area workspace item).
     GitGraph,
 }
 
@@ -3750,7 +3751,18 @@ impl GitPanel {
             .as_ref()
             .and_then(|op| self.entry_by_path(&op.anchor));
 
+        // Phase 5 US-022 follow-up (Pi round 7 fix #1): if the
+        // active repository changes (multi-root workspaces,
+        // repo-selector flows), invalidate the panel-owned
+        // `git_graph_entity` so it gets recreated on the next
+        // GitGraph tab activation. Otherwise the Git Graph tab
+        // would keep showing the previous repository's commit
+        // history.
+        let prev_active_repository = self.active_repository.clone();
         self.active_repository = self.project.read(cx).active_repository(cx);
+        if prev_active_repository != self.active_repository {
+            self.git_graph_entity = None;
+        }
         self.entries.clear();
         self.entries_indices.clear();
         self.single_staged_entry.take();
@@ -5209,28 +5221,18 @@ impl GitPanel {
 
     /// Render the Git Graph tab body.
     ///
-    /// Phase 5 US-021: the body is a thin launchpad. Activating the
-    /// tab (via click or `ActivateGitGraphTab`) switches
-    /// `active_tab` to `GitPanelTab::GitGraph` AND dispatches
-    /// `git_graph::ToggleFocus` (handled in `set_active_tab`) so a
-    /// `GitGraph` workspace item exists in the editor area and is
-    /// focused. The actual `GitGraph` view renders as a regular
-    /// workspace item, matching the pre-existing `git_graph::Open`
-    /// flow.
+    /// Phase 5 US-022: inline rendering of the panel-owned
+    /// `Entity<GitGraph>`. The entity is lazily created on the
+    /// first GitGraph tab activation in
+    /// `set_active_tab(GitPanelTab::GitGraph)` and invalidated
+    /// when the active repository changes (Pi round 7 fix #1).
     ///
-    /// US-022 will replace this body with inline rendering of the
-    /// `GitGraph` item inside the panel area, and add tab-state
-    /// persistence + fallback behavior.
-    /// Render the Git Graph tab body — Phase 5 US-022: inline
-    /// rendering of the panel-owned `Entity<GitGraph>`.
-    ///
-    /// On the first time the GitGraph tab is active, the
-    /// `git_graph_entity` is `None` for one frame (between tab
-    /// click and Entity creation). The placeholder below covers
-    /// that gap. On every subsequent render, the entity is
-    /// present and we render it via gpui's `Render` impl (same
-    /// path used by tab_switcher, file_finder, etc. for picker
-    /// children).
+    /// On the first frame after tab activation (before the lazy
+    /// Entity exists), or when no active repository is open, the
+    /// placeholder below is rendered instead. On every subsequent
+    /// render, the entity is present and we render it via gpui's
+    /// `Render` impl (same path used by tab_switcher, file_finder,
+    /// etc. for picker children).
     ///
     /// The "Tab state survives `git_graph::ToggleFocus` toggles"
     /// criterion is satisfied by the tab's `active_tab` field
