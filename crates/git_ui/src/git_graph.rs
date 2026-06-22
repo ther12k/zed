@@ -3282,15 +3282,25 @@ impl GitGraph {
     /// The bar sits above `render_search_bar`. The existing search input
     /// + author/ref/sha filters from Phase 2 remain in the row below.
     fn render_top_filter_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // Lazy-load the branch list BEFORE any other cx access to avoid
-        // borrow conflicts (`load_branch_filter_options` calls
-        // `cx.spawn_in` which needs `&mut Context`).
+        // Lazy-load the branch list. Must NOT re-enter the entity
+        // from within its own render path (`weak.update(cx, ...)`
+        // would double-lease the entity that the caller is
+        // currently rendering). Defer the load to after the
+        // current frame via `cx.spawn_in`; the async closure
+        // re-checks the flag and no-ops if the load is already
+        // in-flight. v0.5 user-testing caught this panic in the
+        // fresh-built branch because the panel-owned inline
+        // GitGraph entity renders on first paint without the
+        // pre-initialization the v0.4 workspace-item path got.
         if self.branch_filter_options.is_none() {
             let weak = cx.entity().downgrade();
-            weak.update(cx, |this, cx| {
-                this.load_branch_filter_options(window, cx);
+            cx.spawn_in(window, async move |_entity, cx| {
+                weak.update_in(cx, |this, window, cx| {
+                    this.load_branch_filter_options(window, cx);
+                })
+                .ok();
             })
-            .ok();
+            .detach();
         }
 
         let color = cx.theme().colors();
