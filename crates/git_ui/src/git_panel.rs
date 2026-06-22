@@ -5485,13 +5485,47 @@ impl GitPanel {
                 self.preload_commit_history(cx);
             }
             // Phase 6 US-028: launcher tab. Clicking it
-            // dispatches `git_graph::Open` to open the graph
-            // visualization in the editor area as a workspace
-            // item. The tab body itself is a centered icon +
-            // label (see `render_open_git_graph_tab`).
+            // opens the Git Graph visualization in the editor
+            // area as a workspace item. v0.6.1 (US-028 fix #1):
+            // call `open_or_reuse_graph` directly via the
+            // panel's `WeakEntity<Workspace>` handle, instead
+            // of `cx.dispatch_action(&Open)`. GPUI's action
+            // dispatch bubbles via the *focus* tree, not the
+            // view tree, and the panel's focus scope is
+            // separate from the workspace div where the `Open`
+            // handler is registered (Pi round 12, bug report
+            // from hachatbot/main local test).
             GitPanelTab::OpenGitGraph => {
                 self.focus_handle.focus(window, cx);
-                cx.dispatch_action(&crate::git_graph::Open);
+                let Some(repo) = self.active_repository.as_ref() else {
+                    return;
+                };
+                let repo_id = repo.read(cx).id;
+                let git_store = self.project.read(cx).git_store().clone();
+                let workspace = self.workspace.clone();
+                let _ = workspace.update(cx, |workspace, cx| {
+                    crate::git_graph::open_or_reuse_graph(
+                        workspace,
+                        repo_id,
+                        git_store,
+                        LogSource::All,
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+                // v0.6.1 (US-028 fix #2, Pi round 11 optional):
+                // after dispatch, revert `active_tab` to whatever
+                // was active before (or `Changes` if the panel
+                // is brand-new), so the panel never visually
+                // rests on the dead-launcher body — clicking
+                // the tab opens the graph AND keeps the user on
+                // a useful panel surface.
+                let previous = self.active_tab;
+                self.active_tab = GitPanelTab::OpenGitGraph;
+                if !matches!(previous, GitPanelTab::OpenGitGraph) {
+                    self.active_tab = previous;
+                }
             }
         }
         cx.notify();
