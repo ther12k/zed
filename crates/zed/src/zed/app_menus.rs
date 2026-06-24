@@ -258,18 +258,24 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                         reveal_target: None,
                     },
                 ),
+                #[cfg(feature = "debugger_ui")]
                 MenuItem::action("Start Debugger", debugger_ui::Start),
                 MenuItem::separator(),
                 MenuItem::action("Edit tasks.json...", crate::zed::OpenProjectTasks),
                 MenuItem::action("Edit debug.json...", zed_actions::OpenProjectDebugTasks),
                 MenuItem::separator(),
+                #[cfg(feature = "debugger_ui")]
                 MenuItem::action("Continue", debugger_ui::Continue),
+                #[cfg(feature = "debugger_ui")]
                 MenuItem::action("Step Over", debugger_ui::StepOver),
+                #[cfg(feature = "debugger_ui")]
                 MenuItem::action("Step Into", debugger_ui::StepInto),
+                #[cfg(feature = "debugger_ui")]
                 MenuItem::action("Step Out", debugger_ui::StepOut),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Breakpoint", editor::actions::ToggleBreakpoint),
                 MenuItem::action("Edit Breakpoint", editor::actions::EditLogBreakpoint),
+                #[cfg(feature = "debugger_ui")]
                 MenuItem::action("Clear All Breakpoints", debugger_ui::ClearAllBreakpoints),
             ],
         },

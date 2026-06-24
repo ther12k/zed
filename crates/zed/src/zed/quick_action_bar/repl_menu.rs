@@ -2,6 +2,7 @@ use gpui::ElementId;
 use gpui::TaskExt;
 use gpui::{AnyElement, Entity};
 use picker::Picker;
+#[cfg(feature = "repl")]
 use repl::{
     ExecutionState, JupyterSettings, Kernel, KernelSpecification, KernelStatus, Session,
     SessionSupport,

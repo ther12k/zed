@@ -24,7 +24,13 @@ zed-full = [
     "dep:audio",
     "dep:call",
     "dep:collab_ui",
+    "dep:dap_adapters",
+    "dep:debug_adapter_extension",
+    "dep:debugger_tools",
+    "dep:debugger_ui",
     "dep:git_ui",
+    "dep:language_models",
+    "dep:repl",
 ]
 slim = []  # placeholder; livekit_client gate lives in `call` (livekit feature)
 test-support = [
@@ -106,11 +112,11 @@ copilot_chat.workspace = true
 copilot_ui.workspace = true
 crashes.workspace = true
 csv_preview.workspace = true
-dap_adapters.workspace = true
+dap_adapters = { workspace = true, optional = true }
 db.workspace = true
-debug_adapter_extension.workspace = true
-debugger_tools.workspace = true
-debugger_ui.workspace = true
+debug_adapter_extension = { workspace = true, optional = true }
+debugger_tools = { workspace = true, optional = true }
+debugger_ui = { workspace = true, optional = true }
 dev_container.workspace = true
 diagnostics.workspace = true
 editor.workspace = true
@@ -156,7 +162,7 @@ keymap_editor.workspace = true
 language.workspace = true
 language_extension.workspace = true
 language_model.workspace = true
-language_models.workspace = true
+language_models = { workspace = true, optional = true }
 language_onboarding.workspace = true
 language_selector.workspace = true
 language_tools.workspace = true
@@ -186,7 +192,7 @@ proto.workspace = true
 recent_projects.workspace = true
 release_channel.workspace = true
 remote.workspace = true
-repl.workspace = true
+repl = { workspace = true, optional = true }
 reqwest.workspace = true
 reqwest_client.workspace = true
 rope.workspace = true

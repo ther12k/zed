@@ -62,3 +62,4 @@ crates/docs_preprocessor/actions.json
 # v0.4 build artifacts (this fork)
 .target/
 /zed-v0.3.0-alpha.tar.gz
+zed-patches/
