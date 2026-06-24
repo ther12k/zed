@@ -1,3 +1,4 @@
+#[cfg(feature = "call")]
 use collab_ui::collab_panel;
 use gpui::{App, Menu, MenuItem, OsAction};
 use release_channel::ReleaseChannel;

@@ -14,8 +14,10 @@ const _: () = assert!(
      Forks: update APP_NAME in crates/paths/src/paths.rs when renaming the binary.",
 );
 
+#[cfg(feature = "agent")]
 use agent::{SharedThread, ThreadStore};
 use agent_client_protocol::schema as acp;
+#[cfg(feature = "agent_ui")]
 use agent_ui::AgentPanel;
 use anyhow::{Context as _, Result};
 use clap::Parser;
@@ -38,6 +40,9 @@ use gpui::{
 use gpui_platform;
 
 use gpui_tokio::Tokio;
+#[cfg(feature = "call")]
+use collab_ui::channel_view::ChannelView;
+use collections::HashMap;
 use language::LanguageRegistry;
 use onboarding::{FIRST_OPEN, show_onboarding_view};
 use project_panel::ProjectPanel;
@@ -715,6 +720,7 @@ fn main() {
             app_state.fs.clone(),
             app_state.client.http_client(),
         );
+        #[cfg(feature = "agent_ui")]
         agent_ui::init(
             app_state.fs.clone(),
             prompt_builder,
@@ -723,6 +729,7 @@ fn main() {
             false,
             cx,
         );
+        #[cfg(feature = "agent")]
         zed::watch_user_agents_md(app_state.fs.clone(), cx);
 
         repl::init(app_state.fs.clone(), cx);
@@ -770,9 +777,12 @@ fn main() {
         theme_selector::init(cx);
         settings_profile_selector::init(cx);
         language_tools::init(cx);
+        #[cfg(feature = "call")]
         call::init(app_state.client.clone(), app_state.user_store.clone(), cx);
         notifications::init(app_state.client.clone(), app_state.user_store.clone(), cx);
+        #[cfg(feature = "call")]
         collab_ui::init(&app_state, cx);
+        #[cfg(feature = "git_ui")]
         git_ui::init(cx);
         feedback::init(cx);
         markdown_preview::init(cx);

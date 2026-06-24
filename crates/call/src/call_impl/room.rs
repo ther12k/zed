@@ -19,6 +19,7 @@ use gpui::{
 use gpui_tokio::Tokio;
 use language::LanguageRegistry;
 use livekit::{LocalTrackPublication, ParticipantIdentity, RoomEvent};
+#[cfg(feature = "livekit")]
 use livekit_client::{self as livekit, AudioStream, TrackSid};
 use postage::{sink::Sink, stream::Stream, watch};
 use project::{CURRENT_PROJECT_FEATURES, Project};
@@ -26,6 +27,7 @@ use settings::Settings as _;
 use std::sync::atomic::AtomicU64;
 use std::{future::Future, mem, rc::Rc, sync::Arc, time::Duration, time::Instant};
 
+#[cfg(feature = "livekit")]
 use super::diagnostics::CallDiagnostics;
 use util::{ResultExt, TryFutureExt, paths::PathStyle, post_inc};
 use workspace::ParticipantLocation;
@@ -74,6 +76,7 @@ pub struct Room {
     id: u64,
     channel_id: Option<ChannelId>,
     live_kit: Option<LiveKitRoom>,
+    #[cfg(feature = "livekit")]
     diagnostics: Option<Entity<CallDiagnostics>>,
     status: RoomStatus,
     shared_projects: HashSet<WeakEntity<Project>>,
@@ -143,6 +146,7 @@ impl Room {
             id,
             channel_id,
             live_kit: None,
+            #[cfg(feature = "livekit")]
             diagnostics: None,
             status: RoomStatus::Online,
             shared_projects: Default::default(),
@@ -359,6 +363,7 @@ impl Room {
         self.participant_user_ids.clear();
         self.client_subscriptions.clear();
         self.live_kit.take();
+        #[cfg(feature = "livekit")]
         self.diagnostics.take();
         self.pending_room_update.take();
         self.maintain_connection.take();
@@ -595,6 +600,7 @@ impl Room {
         }
     }
 
+    #[cfg(feature = "livekit")]
     pub fn diagnostics(&self) -> Option<&Entity<CallDiagnostics>> {
         self.diagnostics.as_ref()
     }
@@ -1019,6 +1025,7 @@ impl Room {
         })
     }
 
+    #[cfg(feature = "livekit")]
     fn livekit_room_updated(&mut self, event: RoomEvent, cx: &mut Context<Self>) -> Result<()> {
         log::trace!(
             "client {:?}. livekit event: {:?}",
@@ -1803,7 +1810,8 @@ fn spawn_room_connection(
                 Ok((room, mut events)) => {
                     let weak_room = this.clone();
                     let Ok(share_microphone) = this.update(cx, |this, cx| {
-                        let _handle_updates = cx.spawn(async move |this, cx| {
+                        let _handle_updates = #[cfg(feature = "livekit")]
+                        cx.spawn(async move |this, cx| {
                             while let Some(event) = events.next().await {
                                 if this
                                     .update(cx, |this, cx| {
@@ -1828,6 +1836,7 @@ fn spawn_room_connection(
                             speaking: false,
                             _handle_updates,
                         });
+                        #[cfg(feature = "livekit")]
                         this.diagnostics = Some(cx.new(|cx| CallDiagnostics::new(weak_room, cx)));
                         cx.notify();
 

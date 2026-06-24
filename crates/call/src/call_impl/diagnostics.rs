@@ -1,9 +1,12 @@
-use gpui::{Context, Task, WeakEntity};
+#[cfg(feature = "livekit")]
 use livekit_client::ConnectionQuality;
+
+use gpui::{Context, Task, WeakEntity};
 use std::time::Duration;
 
 use super::room::Room;
 
+#[cfg(feature = "livekit")]
 #[derive(Clone, Default)]
 pub struct CallStats {
     pub connection_quality: Option<ConnectionQuality>,
@@ -14,6 +17,7 @@ pub struct CallStats {
     pub input_lag: Option<Duration>,
 }
 
+#[cfg(feature = "livekit")]
 pub struct CallDiagnostics {
     stats: CallStats,
     room: WeakEntity<Room>,
@@ -21,6 +25,7 @@ pub struct CallDiagnostics {
     stats_update_task: Option<Task<()>>,
 }
 
+#[cfg(feature = "livekit")]
 impl CallDiagnostics {
     pub fn new(room: WeakEntity<Room>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
@@ -85,12 +90,14 @@ impl CallDiagnostics {
     }
 }
 
+#[cfg(feature = "livekit")]
 struct ComputedNetworkStats {
     latency_ms: Option<f64>,
     jitter_ms: Option<f64>,
     packet_loss_pct: Option<f64>,
 }
 
+#[cfg(feature = "livekit")]
 fn compute_network_stats(stats: &livekit_client::SessionStats) -> ComputedNetworkStats {
     let mut min_rtt: Option<f64> = None;
     let mut max_jitter: Option<f64> = None;
@@ -127,6 +134,7 @@ fn compute_network_stats(stats: &livekit_client::SessionStats) -> ComputedNetwor
 }
 
 #[cfg(all(
+    feature = "livekit",
     not(rust_analyzer),
     any(
         test,
@@ -144,14 +152,17 @@ fn extract_metrics(
 ) {
 }
 
-#[cfg(any(
-    rust_analyzer,
-    not(any(
-        test,
-        feature = "test-support",
-        all(target_os = "windows", target_env = "gnu"),
-        target_os = "freebsd"
-    ))
+#[cfg(all(
+    feature = "livekit",
+    any(
+        rust_analyzer,
+        not(any(
+            test,
+            feature = "test-support",
+            all(target_os = "windows", target_env = "gnu"),
+            target_os = "freebsd"
+        ))
+    )
 ))]
 fn extract_metrics(
     stat: &livekit_client::RtcStats,
@@ -196,6 +207,7 @@ fn extract_metrics(
     }
 }
 
+#[cfg(feature = "livekit")]
 fn metric_quality(value: f64, warn_threshold: f64, error_threshold: f64) -> ConnectionQuality {
     if value < warn_threshold {
         ConnectionQuality::Excellent
@@ -208,6 +220,7 @@ fn metric_quality(value: f64, warn_threshold: f64, error_threshold: f64) -> Conn
 
 /// Computes the effective connection quality by taking the worst of the
 /// LiveKit-reported quality and each individual metric rating.
+#[cfg(feature = "livekit")]
 fn effective_connection_quality(
     livekit_quality: ConnectionQuality,
     stats: &CallStats,
