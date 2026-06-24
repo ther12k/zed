@@ -13,7 +13,9 @@ use settings::Settings;
 use std::io::Cursor;
 use util::ResultExt;
 
+#[cfg(feature = "webrtc")]
 mod echo_canceller;
+#[cfg(feature = "webrtc")]
 use echo_canceller::EchoCanceller;
 mod rodio_ext;
 pub use crate::audio_settings::AudioSettings;
@@ -47,6 +49,7 @@ pub fn ensure_devices_initialized(cx: &mut App) {
 #[derive(Default)]
 pub struct Audio {
     output: Option<(MixerDeviceSink, Mixer)>,
+    #[cfg(feature = "webrtc")]
     pub echo_canceller: EchoCanceller,
     source_cache: HashMap<Sound, Buffered<Decoder<Cursor<Vec<u8>>>>>,
 }
@@ -62,7 +65,7 @@ impl Audio {
 
         if self.output.is_none() {
             let (output_handle, output_mixer) =
-                open_output_stream(output_audio_device, self.echo_canceller.clone())?;
+                open_output_stream(output_audio_device)?;
             self.output = Some((output_handle, output_mixer));
         }
 
@@ -174,6 +177,7 @@ pub fn open_test_output(device_id: Option<DeviceId>) -> anyhow::Result<MixerDevi
         .context("Could not open output stream")
 }
 
+#[cfg(feature = "webrtc")]
 pub fn open_output_stream(
     device_id: Option<DeviceId>,
     mut echo_canceller: EchoCanceller,
@@ -194,6 +198,24 @@ pub fn open_output_stream(
             echo_canceller.process_reverse_stream(&mut buf)
         });
     output_handle.mixer().add(echo_cancelling_source);
+
+    Ok((output_handle, output_mixer))
+}
+
+#[cfg(not(feature = "webrtc"))]
+pub fn open_output_stream(
+    device_id: Option<DeviceId>,
+) -> anyhow::Result<(MixerDeviceSink, Mixer)> {
+    let device = resolve_device(device_id.as_ref(), false)?;
+    let mut output_handle = DeviceSinkBuilder::from_device(device)?
+        .open_stream()
+        .context("Could not open output stream")?;
+    output_handle.log_on_drop(false);
+    log::info!("Output stream: {:?}", output_handle);
+
+    let (output_mixer, source) = rodio::mixer::mixer(CHANNEL_COUNT, SAMPLE_RATE);
+    output_mixer.add(rodio::source::Zero::new(CHANNEL_COUNT, SAMPLE_RATE));
+    output_handle.mixer().add(source);
 
     Ok((output_handle, output_mixer))
 }

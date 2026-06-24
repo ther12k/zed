@@ -178,6 +178,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
         gpui_tokio::init(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         client::init(&app_state.client, cx);
+        #[cfg(feature = "audio")]
         audio::init(cx);
         workspace::init(app_state.clone(), cx);
         release_channel::init(semver::Version::new(0, 0, 0), cx);

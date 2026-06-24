@@ -21,6 +21,7 @@ zed-full = [
     "dep:agent_ui",
     "dep:agent_servers",
     "dep:agent_skills",
+    "dep:audio",
     "dep:call",
     "dep:collab_ui",
     "dep:git_ui",
@@ -84,7 +85,7 @@ agent_ui = { workspace = true, features = ["audio"], optional = true }
 anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
-audio.workspace = true
+audio = { workspace = true, optional = true }
 auto_update.workspace = true
 auto_update_ui.workspace = true
 breadcrumbs.workspace = true
