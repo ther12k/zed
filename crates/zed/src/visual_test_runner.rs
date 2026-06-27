@@ -178,6 +178,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
         gpui_tokio::init(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         client::init(&app_state.client, cx);
+        #[cfg(feature = "audio")]
         audio::init(cx);
         workspace::init(app_state.clone(), cx);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
@@ -207,6 +208,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
             app_state.user_store.clone(),
             cx,
         );
+        #[cfg(feature = "language_models")]
         language_models::init(app_state.user_store.clone(), app_state.client.clone(), cx);
         git_ui::init(cx);
         project::AgentRegistryStore::init_global(

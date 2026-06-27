@@ -1,11 +1,15 @@
+#[cfg(feature = "livekit")]
+use livekit_client::AudioStream;
+
 use client::{ParticipantIndex, User, proto};
 use collections::HashMap;
 use gpui::WeakEntity;
-use livekit_client::AudioStream;
 use project::Project;
 use std::sync::Arc;
 
+#[cfg(feature = "livekit")]
 pub use livekit_client::TrackSid;
+#[cfg(feature = "livekit")]
 pub use livekit_client::{RemoteAudioTrack, RemoteVideoTrack};
 
 #[derive(Clone, Default)]

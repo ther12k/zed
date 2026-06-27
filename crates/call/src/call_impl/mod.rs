@@ -21,6 +21,7 @@ use workspace::{
     RemoteCollaborator, SharedScreen, Workspace,
 };
 
+#[cfg(feature = "livekit")]
 pub use livekit_client::{RemoteVideoTrack, RemoteVideoTrackView, RemoteVideoTrackViewEvent};
 pub use room::Room;
 

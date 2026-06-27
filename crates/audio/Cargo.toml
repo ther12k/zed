@@ -26,5 +26,8 @@ settings.workspace = true
 thiserror.workspace = true
 util.workspace = true
 
+[features]
+webrtc = ["dep:libwebrtc"]
+
 [target.'cfg(not(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd")))'.dependencies]
-libwebrtc.workspace = true
+libwebrtc = { workspace = true, optional = true }

@@ -13,6 +13,10 @@ path = "src/call.rs"
 doctest = false
 
 [features]
+default = ["livekit"]
+# `livekit` enables the WebRTC-based calling surface (pulls in libwebrtc via
+# livekit_client — ~20-40 MB). Disable on slim builds.
+livekit = ["dep:livekit_client"]
 test-support = [
     "client/test-support",
     "collections/test-support",
@@ -34,7 +38,7 @@ feature_flags.workspace = true
 gpui = { workspace = true, features = ["screen-capture"] }
 gpui_tokio.workspace = true
 language.workspace = true
-livekit_client.workspace = true
+livekit_client = { workspace = true, optional = true }
 log.workspace = true
 postage.workspace = true
 project.workspace = true

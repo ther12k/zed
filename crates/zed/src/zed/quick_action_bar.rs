@@ -1,4 +1,5 @@
 mod preview;
+#[cfg(feature = "repl")]
 mod repl_menu;
 
 use agent_settings::AgentSettings;

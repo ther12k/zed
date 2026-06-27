@@ -1,0 +1,69 @@
+{
+  "version": "0.5.0",
+  "branchName": "feature/git-graph-sidebar-entrypoint-v0.5",
+  "description": "Phase 5 of the VS Code Git Graph UX parity work. Move the Git Graph entry-point from the bottom-left status bar to the left sidebar (Activity Bar) under the Source Control icon, matching VS Code's layout. The view itself stays the same; only the entry-point changes. The bottom-left status bar entry is removed entirely — one canonical path through the sidebar. Phase 4 (per-branch pills + single-line row) must be merged and tagged v0.4.0-alpha before this work begins.",
+  "userStories": [
+    {
+      "id": "US-021",
+      "title": "P5-1: Move Git Graph entry-point to the left sidebar (Activity Bar)",
+      "description": "Remove the bottom-left status-bar button that toggles the Git Graph view. Register Git Graph as a left-sidebar view under the Source Control icon group, matching VS Code's Source Control panel. The existing `git_graph::ToggleFocus` action is re-bound so it activates the sidebar view instead of opening a floating panel.",
+      "acceptanceCriteria": [
+        "New action `git_graph::ToggleFocus` is registered as a sidebar-view toggle (uses `workspace::ToggleSidebarView` or equivalent) targeting a new view id `git-graph`",
+        "Bottom-left status-bar entry point removed; verify the bottom status bar no longer shows a Git Graph button when no Git Graph view is focused",
+        "Source Control icon in the left sidebar (when clicked) reveals a panel that contains a 'Git Graph' tab",
+        "Clicking the Git Graph tab focuses the existing GitGraph workspace item, exactly as if `git_graph::ToggleFocus` had been invoked from the command palette",
+        "Toggling Git Graph via the command palette or `git_graph::ToggleFocus` keyboard shortcut still works (regression check)",
+        "cargo check -p git_ui -p zed passes"
+      ],
+      "priority": 21,
+      "passes": true,
+      "notes": "Implementation deviates from the strict VS Code 'Activity Bar' wording (this Zed has multi_workspace + agent sidebar, not VS Code's Activity Bar; the Source Control panel is reached via the bottom-left status bar button as before). The entry-point is moved into the Source Control panel itself as a third tab, which is the closest faithful mapping: a `Git Graph` tab now sits in the GitPanel tab bar next to `Changes` and `Branches` (the previous `History` tab was renamed to `Branches` to match the new tab labels). Clicking the tab dispatches the new `git_graph::ToggleFocus` action, which calls `open_or_reuse_graph` to focus the existing GitGraph workspace item (or open a new one) in the editor area. Re-clicking the already-active tab re-dispatches ToggleFocus (Pi round-1 required fix — the early-return in set_active_tab used to swallow re-clicks). The inline 'Open Git Graph' IconButton previously rendered next to the Undo button in `render_previous_commit` is removed. The old `git_graph::Open` action is kept as a back-compat path (still calls open_or_reuse_graph; no behavioral change for existing callers). US-022 will: (a) replace the placeholder tab body with inline rendering of the GitGraph item, (b) add tab-state persistence, (c) add the 'GitGraph closed -> fall back to Changes' fallback. Verification: commits 5ebbb72e40 (feat) + 2a6ef3ab40 (Pi review fix). cargo check -p git_ui clean in 2.73s. cargo check -p zed clean in 9m 16s (after installing cmake 3.25.1 + libasound2 in the sandbox; both were missing system deps unrelated to this change). Pi review: round 1 had 1 required fix + 2 optional improvements; round 2: 'Required fixes: None from static review.'"
+    },
+    {
+      "id": "US-022",
+      "title": "P5-2: Git Graph appears as a tab inside the Source Control panel",
+      "description": "When the user clicks the Source Control icon in the left sidebar, the panel shows three tabs in this order: Changes (default), Branches, Git Graph. Selecting the Git Graph tab activates the GitGraph workspace item. Tab state is per-pane and persists across panel open/close.",
+      "acceptanceCriteria": [
+        "Inside the Source Control panel, render a tab bar with three tabs in order: 'Changes', 'Branches', 'Git Graph'",
+        "The currently active tab matches the focused workspace item (if GitGraph is focused, 'Git Graph' tab is active)",
+        "Clicking a tab focuses the corresponding workspace item (GitGraph, GitPanel, etc.)",
+        "Tab state survives `git_graph::ToggleFocus` toggles (no flicker to default tab)",
+        "When GitGraph is closed, the panel falls back to the Changes tab without losing panel state",
+        "cargo check -p git_ui -p zed passes"
+      ],
+      "priority": 22,
+      "passes": true,
+      "notes": "Implementation: lazy `git_graph_entity: Option<Entity<GitGraph>>` field on GitPanel + `pub(crate) fn activate_git_graph_tab(&mut self, window, cx)` entry point. `set_active_tab` is dispatch-free (no recursion surface). The `git_graph::ToggleFocus` action handler was moved out of `git_graph::init` and into `git_panel::register` so it (1) calls `workspace.reveal_panel::<GitPanel>(window, cx)` to open the panel and (2) calls `panel.update(cx, |p, cx| p.activate_git_graph_tab(window, cx))` to activate the GitGraph tab. Pi round-4 review caught one issue: initial tab focus was going to the GitPanel chrome instead of the GitGraph workspace item. Fix in commit a70fa511c9: after creating the entity, focus `entity.read(cx).focus_handle(cx)` instead of `self.focus_handle`. The `cx.defer` pattern from the round-4 sketch was dropped in favor of synchronous creation on first render (cleaner for this Zed's render loop; defer would defer a frame of empty placeholder). ItemRemoved observer falls back to Changes tab if the active GitGraph entity gets removed. Verification: cargo check -p git_ui clean; cargo check -p zed clean in 27.95s. Commits: 1329830e47 (feat) + a70fa511c9 (Pi review focus fix)."
+    },
+    {
+      "id": "US-023",
+      "title": "P5-3: SVG icon asset for the Git Graph sidebar button",
+      "description": "Provide a dedicated 24x24 monochrome SVG icon for the Git Graph sidebar entry-point. The icon should evoke a graph (nodes + lanes) rather than reusing the generic GitBranch glyph, so users can distinguish the Git Graph view from the regular Git panel at a glance. The icon must follow Zed's icon-set conventions: monochrome, currentColor, viewBox 24x24, no external fonts.",
+      "acceptanceCriteria": [
+        "New file `assets/icons/git_graph.svg` with viewBox='0 0 24 24', stroke='currentColor', fill='none', stroke-width=1.5 or 2, with 2-3 lane lines + 3-4 commit nodes (circles) along the lanes",
+        "Icon registered in `crates/gpui/src/icons.rs` (or equivalent) as `IconName::GitGraph`",
+        "Existing `IconButton::new(\"git-graph-...\", IconName::GitBranch)` call sites migrated to `IconName::GitGraph`",
+        "Icon renders correctly in both light and dark themes (currentColor handles this automatically — verify by inspection of the SVG)",
+        "cargo check -p git_ui -p zed passes"
+      ],
+      "priority": 23,
+      "passes": true,
+      "notes": "Asset already existed in tree but did not match the v0.5 AC contract (was 16x16 viewBox with hardcoded #C6CAD0 stroke). Rewrote assets/icons/git_graph.svg to viewBox='0 0 24 24' with stroke='currentColor', 2 lanes (left main + right side branch) + 5 commit nodes (3 on lane 1, 2 on lane 2) + 1 curve connector. IconName::GitGraph already registered at crates/icons/src/icons.rs:161. Three call sites already use IconName::GitGraph: crates/git_ui/src/commit_view.rs:1408 (show-in-git-graph button), crates/git_ui/src/git_graph.rs:5165 (GitGraph view header), crates/git_ui/src/git_panel.rs:5264 (new Git Graph tab icon). The other 10 IconName::GitBranch call sites are branch-related UI (branch picker, ref filter, project diff, askpass, commit modal) and correctly stay as GitBranch — the migration in the AC refers specifically to the Git Graph view/tab IconButtons, not all branch-related icons."
+    },
+    {
+      "id": "US-024",
+      "title": "P5-4: Update docs/src/git.md 'Git Graph' section",
+      "description": "Document the new entry-point: Git Graph is opened from the left sidebar (Source Control icon -> Git Graph tab), not from a bottom-left status bar button. The 'How to Open' paragraph must be rewritten; the 'Context Menu Actions', 'Comparing Two Commits', and 'Search and Filters' sections from US-013 stay.",
+      "acceptanceCriteria": [
+        "docs/src/git.md 'Git Graph' section 'How to Open' paragraph references the left sidebar (Source Control icon -> Git Graph tab) and explicitly notes that the bottom-left status bar entry was removed in v0.5.0-alpha",
+        "Mentions the new Git Graph tab inside the Source Control panel",
+        "Mentions the new GitGraph icon and the file path assets/icons/git_graph.svg",
+        "Frontmatter present, no external image links added",
+        "mdbook not run; manual fence/H2 count validates markdown structure"
+      ],
+      "priority": 24,
+      "passes": true,
+      "notes": "Rewrote 'How to Open' subsection under '## Git Graph' to document the new entry-point: Source Control panel → Git Graph tab. Added a v0.5.0-alpha callout, listed the 3-tab order (Changes / Branches / Git Graph), referenced the assets/icons/git_graph.svg icon, and noted the removal of the bottom-left status-bar entry plus the back-compat git_graph::Open alias. Did not add a row to the Action Reference table for git_graph::ToggleFocus because there is no default keybinding for it in any of assets/keymaps/default-{linux,macos,windows}.json (only the FocusNext/PreviousTabStop keybindings are bound). Documented this fact inline in step 3 of 'How to Open' instead. Verification: mdbook not run (per AC); manual structure check — 7 fence pairs (all even), 17 H2, 26 H3, 7 H4, frontmatter present, 0 new external image links added (the 6 pre-existing external links are all text links to GitHub/GitLab/Bitbucket/etc and git-scm.com, unchanged from the prior v0.4 doc)."
+    }
+  ]
+}

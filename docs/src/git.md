@@ -365,7 +365,24 @@ When viewing files with changes, Zed displays diff hunks that can be expanded or
 
 ## Git Graph
 
-Zed's Git Graph tab visualises a repository's commit history as a directed graph with lane-routed branches, a per-commit changed-files panel, and a context menu for safe, read-only commit operations. Open it from the project panel or via the file history view.
+Zed's Git Graph tab visualises a repository's commit history as a directed graph with lane-routed branches, a per-commit changed-files panel, and a context menu for safe, read-only commit operations.
+
+### How to Open
+
+Since **v0.6.0**, the Git Graph view is split into two distinct surfaces, matching the VS Code GitLens / Git Graph extension layout:
+
+1. The **Source Control** sidebar (left-docked Git Panel, default 400px wide) shows the commit list and entry-points. It has three tabs at the top: **Changes**, **Branches**, **Open Git Graph**. (A fourth **Commits** tab is tracked for v0.6.1.)
+2. The **Git Graph visualization** (commit graph with lane-routed branches) opens as a separate **editor-area tab** (workspace item), not inside the sidebar.
+
+To open:
+
+1. Click the **Source Control** icon in the left activity bar (or run {#action git::Panel}). The Source Control panel slides in from the left.
+2. Click the **Open Git Graph** tab (or run {#action git_graph::Open} — not bound to a key by default, but invokable from the command palette). The Git Graph visualization opens as a new tab in the editor area.
+3. Keybinding: `ctrl-3` / `cmd-3` activates the **Open Git Graph** tab from anywhere in the panel.
+
+The **Open Git Graph** tab in the sidebar uses the dedicated `assets/icons/git_graph.svg` icon (monochrome, currentColor) so it is visually distinct from the generic branch glyph used by other branch-related UI.
+
+> **Removed in v0.5.0-alpha:** the bottom-left status-bar entry point for the Git Graph was removed in favour of the Source Control panel tab. The {#action git_graph::Open} action is kept as a back-compat alias and still opens the Git Graph view.
 
 ### Context Menu Actions
 

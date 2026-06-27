@@ -777,6 +777,12 @@ actions!(
     [
         /// Opens the Git Graph Tab.
         Open,
+        /// Toggles focus on the Git Graph view. Re-bound in Phase 5
+        /// (US-021) to focus the Git Graph tab in the Source Control
+        /// panel; before that it was equivalent to `Open`.
+        /// Activating this action is the canonical way to bring the
+        /// Git Graph into focus from the command palette or a keybinding.
+        ToggleFocus,
         /// Copies the SHA of the selected commit to the clipboard.
         CopyCommitSha,
         /// Copies the abbreviated (typically 7-char) SHA of the
@@ -1376,63 +1382,108 @@ pub fn init(cx: &mut App) {
                     })
                 },
             )
-            .when(
-                workspace.project().read(cx).active_repository(cx).is_some(),
-                |div| {
-                    let workspace = workspace.weak_handle();
+            // v0.6.1: action handlers previously guarded by
+            // `.when(active_repository.is_some(), ...)`. That
+            // guard is a render-time conditional: if the
+            // workspace rendered before the active repo was
+            // observed (e.g. immediately after startup, or
+            // after a `worktree add`), the `on_action`
+            // listeners were never attached and dispatched
+            // `Open` / `ToggleFocus` / `OpenAtCommit` actions
+            // silently no-op'd (Pi round 12 bug report from
+            // hachatbot/main local test).
+            //
+            // Handlers are now registered unconditionally.
+            // Each one checks `active_repository(cx)` inside
+            // its body and returns early + does nothing if no
+            // repo is active. This is the same fallback the
+            // existing `Open` handler had — we just hoist the
+            // check from the wrapper `.when(...)` into the
+            // handler body so registration isn't conditional
+            // on render order.
+            .on_action({
+                let workspace = workspace.weak_handle();
+                move |_: &Open, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            let Some(repo) =
+                                workspace.project().read(cx).active_repository(cx)
+                            else {
+                                return;
+                            };
+                            let selected_repo_id = repo.read(cx).id;
 
-                    div.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &Open, window, cx| {
-                            workspace
-                                .update(cx, |workspace, cx| {
-                                    let Some(repo) =
-                                        workspace.project().read(cx).active_repository(cx)
-                                    else {
-                                        return;
-                                    };
-                                    let selected_repo_id = repo.read(cx).id;
+                            let git_store =
+                                workspace.project().read(cx).git_store().clone();
+                            open_or_reuse_graph(
+                                workspace,
+                                selected_repo_id,
+                                git_store,
+                                LogSource::All,
+                                None,
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+            })
+            // v0.6.1: same unconditional registration for
+            // `ToggleFocus`. v0.5 moved this to git_panel, v0.6
+            // restored it here for the workspace-item design.
+            .on_action({
+                let workspace = workspace.weak_handle();
+                move |_: &ToggleFocus, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            let Some(repo) =
+                                workspace.project().read(cx).active_repository(cx)
+                            else {
+                                return;
+                            };
+                            let selected_repo_id = repo.read(cx).id;
 
-                                    let git_store =
-                                        workspace.project().read(cx).git_store().clone();
-                                    open_or_reuse_graph(
-                                        workspace,
-                                        selected_repo_id,
-                                        git_store,
-                                        LogSource::All,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .ok();
-                        }
-                    })
-                    .on_action(move |action: &OpenAtCommit, window, cx| {
-                        let sha = action.sha.clone();
-                        workspace
-                            .update(cx, |workspace, cx| {
-                                let Some(repo) = workspace.project().read(cx).active_repository(cx)
-                                else {
-                                    return;
-                                };
-                                let selected_repo_id = repo.read(cx).id;
+                            let git_store =
+                                workspace.project().read(cx).git_store().clone();
+                            open_or_reuse_graph(
+                                workspace,
+                                selected_repo_id,
+                                git_store,
+                                LogSource::All,
+                                None,
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+            })
+            .on_action({
+                let workspace = workspace.weak_handle();
+                move |action: &OpenAtCommit, window, cx| {
+                    let sha = action.sha.clone();
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            let Some(repo) = workspace.project().read(cx).active_repository(cx)
+                            else {
+                                return;
+                            };
+                            let selected_repo_id = repo.read(cx).id;
 
-                                let git_store = workspace.project().read(cx).git_store().clone();
-                                open_or_reuse_graph(
-                                    workspace,
-                                    selected_repo_id,
-                                    git_store,
-                                    LogSource::All,
-                                    Some(sha),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .ok();
-                    })
-                },
-            )
+                            let git_store = workspace.project().read(cx).git_store().clone();
+                            open_or_reuse_graph(
+                                workspace,
+                                selected_repo_id,
+                                git_store,
+                                LogSource::All,
+                                Some(sha),
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+            })
         });
     })
     .detach();
@@ -3265,15 +3316,25 @@ impl GitGraph {
     /// The bar sits above `render_search_bar`. The existing search input
     /// + author/ref/sha filters from Phase 2 remain in the row below.
     fn render_top_filter_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // Lazy-load the branch list BEFORE any other cx access to avoid
-        // borrow conflicts (`load_branch_filter_options` calls
-        // `cx.spawn_in` which needs `&mut Context`).
+        // Lazy-load the branch list. Must NOT re-enter the entity
+        // from within its own render path (`weak.update(cx, ...)`
+        // would double-lease the entity that the caller is
+        // currently rendering). Defer the load to after the
+        // current frame via `cx.spawn_in`; the async closure
+        // re-checks the flag and no-ops if the load is already
+        // in-flight. v0.5 user-testing caught this panic in the
+        // fresh-built branch because the panel-owned inline
+        // GitGraph entity renders on first paint without the
+        // pre-initialization the v0.4 workspace-item path got.
         if self.branch_filter_options.is_none() {
             let weak = cx.entity().downgrade();
-            weak.update(cx, |this, cx| {
-                this.load_branch_filter_options(window, cx);
+            cx.spawn_in(window, async move |_entity, cx| {
+                weak.update_in(cx, |this, window, cx| {
+                    this.load_branch_filter_options(window, cx);
+                })
+                .ok();
             })
-            .ok();
+            .detach();
         }
 
         let color = cx.theme().colors();
