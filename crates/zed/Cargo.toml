@@ -32,7 +32,8 @@ zed-full = [
     "dep:language_models",
     "dep:repl",
 ]
-slim = []  # placeholder; livekit_client gate lives in `call` (livekit feature)
+slim = ["dep:git_ui"]
+# slim build = git graph UI + no AI/collab/call/audio/debugger/repl/language_models
 test-support = [
     "gpui/test-support",
     "gpui_platform/screen-capture",
